@@ -1,0 +1,55 @@
+name: Memoir Windows x64
+on:
+  push:
+    branches: [codex/windows-installer]
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: '3.44.6'
+      - name: Compile Windows x64
+        run: |
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter analyze --no-pub lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter build windows --release --no-pub
+      - name: Create installer
+        run: ./tool/windows_installer.ps1
+      - name: Test installation and startup
+        run: |
+          $setup = Get-Item build/installer/*.exe
+          $app = Join-Path $env:RUNNER_TEMP MemoirCheck
+          $process = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$app`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup failed $($process.ExitCode)" }
+          $client = Start-Process "$app/secure_memo_app.exe" -WorkingDirectory $app -PassThru
+          try {
+            for ($i=0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 1
+              $client.Refresh()
+              if ($client.HasExited) { throw "Early exit $($client.ExitCode)" }
+              if ($client.MainWindowHandle -ne 0 -and $client.Responding) { break }
+            }
+            if (!$client.MainWindowHandle -or !$client.Responding) { throw 'No responsive main window' }
+            Write-Host "Window ready $($client.MainWindowTitle)"
+          } finally {
+            if (!$client.HasExited) { $client.CloseMainWindow(); $client.WaitForExit(10000) }
+          }
+          $uninstall = Start-Process "$app/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path "$app/secure_memo_app.exe")) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Memoir-Windows-x64
+          path: build/installer/Memoir-Setup-*.exe*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
