@@ -8,7 +8,17 @@ import '../domain/vault_entry.dart';
 import '../domain/vault_ports.dart';
 import 'vault_widgets.dart';
 
-enum _Mode { unlock, create, restore, merge, rotate }
+enum _Mode {
+  unlock,
+  device,
+  create,
+  restore,
+  merge,
+  rotate,
+  enable,
+  disable,
+  export,
+}
 
 class VaultAccess extends StatefulWidget {
   const VaultAccess({
@@ -16,6 +26,7 @@ class VaultAccess extends StatefulWidget {
     required this.service,
     required this.exit,
     required this.onUnlocked,
+    required this.autoOpen,
   }) : _requested = null,
        backup = null;
   const VaultAccess._({
@@ -24,11 +35,13 @@ class VaultAccess extends StatefulWidget {
     required this.exit,
     this.backup,
   }) : _requested = mode,
+       autoOpen = false,
        onUnlocked = null;
 
   final VaultService service;
   final VoidCallback exit;
   final VoidCallback? onUnlocked;
+  final bool autoOpen;
   final _Mode? _requested;
   final Uint8List? backup;
   @override
@@ -43,6 +56,20 @@ class _VaultAccessState extends State<VaultAccess> {
   Uint8List? _backup;
   bool _busy = false;
   String? _error;
+  bool _requirePassword = false;
+  bool get _needsCurrent => switch (_mode) {
+    _Mode.unlock ||
+    _Mode.disable ||
+    _Mode.rotate ||
+    _Mode.restore ||
+    _Mode.merge => true,
+    _ => false,
+  };
+  bool get _needsNew =>
+      _mode == _Mode.enable ||
+      _mode == _Mode.rotate ||
+      _mode == _Mode.export ||
+      (_mode == _Mode.create && _requirePassword);
 
   @override
   void initState() {
@@ -62,8 +89,26 @@ class _VaultAccessState extends State<VaultAccess> {
 
   Future<void> _load() async {
     try {
-      final exists = await widget.service.exists();
-      if (mounted) setState(() => _mode = exists ? _Mode.unlock : _Mode.create);
+      final mode = await widget.service.accessMode();
+      if (!mounted) return;
+      if (mode == VaultAccessMode.device && widget.autoOpen) {
+        await _run(() async {
+          await widget.service.openDevice();
+          if (mounted) widget.onUnlocked!();
+        });
+        if (mounted && !widget.service.unlocked) {
+          setState(() => _mode = _Mode.device);
+        }
+        return;
+      }
+      setState(() {
+        _error = null;
+        _mode = switch (mode) {
+          VaultAccessMode.empty => _Mode.create,
+          VaultAccessMode.password => _Mode.unlock,
+          VaultAccessMode.device => _Mode.device,
+        };
+      });
     } catch (_) {
       if (mounted) setState(() => _error = '无法读取本机密码库。请保留原文件，检查存储后重试。');
     }
@@ -111,21 +156,43 @@ class _VaultAccessState extends State<VaultAccess> {
     final service = widget.service;
     final current = _password.text;
     final next = _next.text;
-    if (mode != _Mode.create && current.isEmpty) {
-      throw const VaultException('请输入主密码。');
+    if (_needsCurrent && current.isEmpty) {
+      throw VaultException(_backup != null ? '请输入备份密码。' : '请输入主密码。');
     }
-    if (mode == _Mode.create || mode == _Mode.rotate) {
+    if (_needsNew) {
       final problem = VaultService.passwordError(next);
-      if (problem != null) throw VaultException(problem);
-      if (next != _confirm.text) throw const VaultException('两次输入的主密码不一致。');
+      final label = mode == _Mode.export ? '备份密码' : '主密码';
+      if (problem != null) {
+        throw VaultException(problem.replaceAll('主密码', label));
+      }
+      if (next != _confirm.text) throw VaultException('两次输入的$label不一致。');
     }
     switch (mode) {
       case _Mode.unlock:
         await service.unlock(current);
+      case _Mode.device:
+        await service.openDevice();
       case _Mode.create:
-        await service.create(next);
+        await service.create(_requirePassword ? next : null);
+      case _Mode.enable:
+        await service.enablePassword(next);
+        if (mounted) Navigator.pop(context, '已开启主密码验证');
+        return;
+      case _Mode.disable:
+        await service.disablePassword(current);
+        if (mounted) Navigator.pop(context, '本机已改为免密打开');
+        return;
+      case _Mode.export:
+        final saved = await service.exportBackup(backupPassword: next);
+        if (mounted) Navigator.pop(context, saved ? '已导出加密备份' : null);
+        return;
       case _Mode.restore:
-        await service.importBackup(_backup!, current, restore: true);
+        await service.importBackup(
+          _backup!,
+          current,
+          restore: true,
+          keepPassword: _requirePassword,
+        );
       case _Mode.merge:
         final n = await service.importBackup(_backup!, current, restore: false);
         if (mounted) {
@@ -149,16 +216,31 @@ class _VaultAccessState extends State<VaultAccess> {
     final (title, text, action) = switch (mode) {
       _Mode.create => (
         '创建密码库',
-        '设置独立主密码，$lengthHint。\n数据只保存在本机，忘记主密码将无法恢复。',
+        _requirePassword
+            ? '设置独立主密码，$lengthHint。忘记后无法找回。'
+            : '默认免密打开，数据在本机加密。能使用这台已解锁设备的人也能查看密码库。',
         '创建密码库',
       ),
       _Mode.unlock => ('密码库已锁定', '输入主密码以查看本机密码库', '解锁'),
-      _Mode.restore => ('从备份恢复', '输入导出时的主密码。恢复后的密码库将沿用该主密码。', '恢复密码库'),
+      _Mode.device => ('密码库已收起', '本机未开启主密码验证。', '重新打开'),
+      _Mode.enable => ('设置主密码', '$lengthHint。下次打开密码库时需要输入。', '开启主密码验证'),
+      _Mode.disable => (
+        '关闭主密码验证',
+        '请输入原主密码。关闭后，能使用这台已解锁设备的人也能查看密码库。旧备份仍需原密码。',
+        '确认关闭',
+      ),
+      _Mode.export => ('设置备份密码', '$lengthHint。仅用于恢复这份备份，不改变本机的免密设置。', '导出加密备份'),
+      _Mode.restore => (
+        '从备份恢复',
+        _requirePassword ? '输入导出时的密码，恢复后使用该密码打开。' : '输入导出时的密码。恢复后本机默认免密打开。',
+        '恢复密码库',
+      ),
       _Mode.merge => ('导入加密备份', '相同内容会跳过，不同版本分别保留。\n本机已有记录和主密码不会被替换。', '确认导入'),
       _Mode.rotate => ('更改主密码', '$lengthHint。旧备份仍需原主密码才能打开，请在更改后重新备份。', '确认更改'),
       null => ('密码库', '', '重试'),
     };
     final rotate = mode == _Mode.rotate;
+    final exporting = mode == _Mode.export;
     final setup = mode == _Mode.create;
     final restore = mode == _Mode.restore;
     return Scaffold(
@@ -200,17 +282,32 @@ class _VaultAccessState extends State<VaultAccess> {
                   ),
                   if (text.isNotEmpty) VaultCaption(text, center: true),
                   const SizedBox(height: 12),
-                  if (mode != null)
+                  if (setup || restore)
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('vault-use-password'),
+                      title: const Text('使用主密码解锁'),
+                      contentPadding: EdgeInsets.zero,
+                      value: _requirePassword,
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() {
+                              _requirePassword = value;
+                              _next.clear();
+                              _confirm.clear();
+                              _error = null;
+                            }),
+                    ),
+                  if (_needsCurrent || _needsNew)
                     VaultGroup(
                       children: [
-                        if (!setup)
+                        if (_needsCurrent)
                           VaultInput(
                             key: const ValueKey('vault-current'),
                             controller: _password,
-                            label: rotate
+                            label: rotate || mode == _Mode.disable
                                 ? '原主密码'
                                 : _backup != null
-                                ? '备份主密码'
+                                ? '备份密码'
                                 : '主密码',
                             kind: FieldKind.password,
                             enabled: !_busy,
@@ -218,11 +315,15 @@ class _VaultAccessState extends State<VaultAccess> {
                             autofocus: theme.platform != TargetPlatform.iOS,
                             submit: rotate ? null : _submit,
                           ),
-                        if (setup || rotate) ...[
+                        if (_needsNew) ...[
                           VaultInput(
                             key: const ValueKey('vault-new'),
                             controller: _next,
-                            label: rotate ? '新主密码' : '主密码',
+                            label: exporting
+                                ? '备份密码'
+                                : rotate
+                                ? '新主密码'
+                                : '主密码',
                             kind: FieldKind.password,
                             enabled: !_busy,
                             fixedMask: true,
@@ -230,7 +331,7 @@ class _VaultAccessState extends State<VaultAccess> {
                           VaultInput(
                             key: const ValueKey('vault-repeat'),
                             controller: _confirm,
-                            label: '确认主密码',
+                            label: exporting ? '确认备份密码' : '确认主密码',
                             kind: FieldKind.password,
                             enabled: !_busy,
                             fixedMask: true,
@@ -299,6 +400,7 @@ class _VaultSettingsState extends State<VaultSettings> {
     setState(() => _busy = true);
     try {
       final service = widget.service;
+      if (mode == null && !service.passwordRequired) mode = _Mode.export;
       if (mode == null) {
         final saved = await service.exportBackup();
         if (mounted && saved) vaultMessage(context, '已导出加密备份');
@@ -315,7 +417,12 @@ class _VaultSettingsState extends State<VaultSettings> {
           exit: () => Navigator.pop(context),
         ),
       );
-      if (mounted && result != null) vaultMessage(context, result);
+      if (mounted && result != null) {
+        if (mode == _Mode.enable || mode == _Mode.disable) {
+          VaultPrivacy.of(context).refresh();
+        }
+        vaultMessage(context, result);
+      }
     } catch (e) {
       if (mounted) vaultMessage(context, safeVaultError(e));
     } finally {
@@ -359,16 +466,30 @@ class _VaultSettingsState extends State<VaultSettings> {
                     ],
                   ),
                   const VaultCaption(
-                    '仅保存在本机，不随备忘录同步。换机时，先导出备份，再在新设备上选择“从加密备份恢复”。请妥善保管备份和导出时的主密码。',
+                    '仅保存在本机，不随备忘录同步。换机时，先导出备份，再在新设备上选择“从加密备份恢复”。请妥善保管导出时的密码。',
                   ),
                   const SizedBox(height: 12),
                   VaultGroup(
                     children: [
-                      option('更改主密码', CupertinoIcons.lock_shield, _Mode.rotate),
+                      SwitchListTile.adaptive(
+                        title: const Text('使用主密码解锁'),
+                        value: widget.service.passwordRequired,
+                        onChanged: _busy
+                            ? null
+                            : (v) => _action(v ? _Mode.enable : _Mode.disable),
+                      ),
+                      if (widget.service.passwordRequired)
+                        option(
+                          '更改主密码',
+                          CupertinoIcons.lock_shield,
+                          _Mode.rotate,
+                        ),
                     ],
                   ),
-                  const VaultCaption(
-                    '闲置 1 分钟后自动锁定。切换应用时立即遮挡，1 分钟内可返回。锁定会丢弃尚未保存的编辑。',
+                  VaultCaption(
+                    !widget.service.passwordRequired
+                        ? '本机免密打开，导出时单独设置备份密码。闲置 1 分钟后收起，未保存的编辑会丢失。'
+                        : '闲置 1 分钟后自动锁定。切换应用时立即遮挡，1 分钟内可返回。锁定会丢弃尚未保存的编辑。',
                   ),
                   const VaultCaption(
                     '单字段复制后，应用会尝试在 30 秒后清理剪贴板。系统剪贴板历史或其他工具可能留有副本。',

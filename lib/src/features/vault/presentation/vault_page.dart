@@ -170,6 +170,8 @@ class _VaultPageState extends State<VaultPage> {
                     onPointerMove: (_) => _touch(),
                     child: VaultPrivacy(
                       shown: _shown,
+                      passwordRequired: service.passwordRequired,
+                      refresh: () => setState(() {}),
                       reveal: _reveal,
                       lock: _lock,
                       touch: _touch,
@@ -183,6 +185,7 @@ class _VaultPageState extends State<VaultPage> {
                                 ? VaultBrowser(service: service, exit: _exit)
                                 : VaultAccess(
                                     service: service,
+                                    autoOpen: epoch == 0,
                                     exit: _exit,
                                     onUnlocked: () {
                                       if (!mounted ||

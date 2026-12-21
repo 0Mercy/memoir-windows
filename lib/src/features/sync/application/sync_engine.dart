@@ -5,6 +5,7 @@ import '../../memos/domain/memo_repository.dart';
 import '../../memos/domain/sync_meta.dart';
 import '../domain/sync_remote.dart';
 import '../infrastructure/http_sync_remote.dart';
+import '../infrastructure/device_pairing.dart';
 
 class SyncReport {
   int uploaded = 0;
@@ -32,7 +33,34 @@ class SyncEngine {
   static const _busy = SyncFailure('正在同步，请稍后再试');
   static const _wrongAccount = SyncFailure('此资料库已绑定其他账号，请使用原同步密钥');
 
-  Future<void> connect(String endpoint, String key) async {
+  Future<String> issuePair() async {
+    final link = await _repository.readSyncLink();
+    if (link == null || _configuring) throw DevicePairing.failed;
+    return DevicePairing.issue(link);
+  }
+
+  Future<void> join(String code) async {
+    if ((await _repository.readSyncLink()) != null) throw _busy;
+    final pair = await DevicePairing.redeem(code);
+    await connect(pair.endpoint, pair.key, expectedOwner: pair.owner);
+  }
+
+  Future<SyncLink?> clipboardLink() async {
+    final link = await _repository.readSyncLink();
+    return link?.shareClipboard == true ? link : null;
+  }
+
+  Future<SyncLink?> setClipboard(bool value) => _repository.update((state) {
+    if (!state.connected) return null;
+    state.shareClipboard = value;
+    return value ? SyncLink(state) : null;
+  });
+
+  Future<void> connect(
+    String endpoint,
+    String key, {
+    String? expectedOwner,
+  }) async {
     if (_configuring || _active != null) throw _busy;
     _configuring = true;
     SyncRemote? remote;
@@ -42,6 +70,7 @@ class SyncEngine {
       final previousKey = (await _repository.read()).keyId;
       if (previousKey != null && previousKey != keyId) throw _wrongAccount;
       final owner = await remote.authenticate();
+      if (expectedOwner != null && owner != expectedOwner) throw _wrongAccount;
       if (owner.isEmpty) throw const SyncFailure('服务器未返回有效账号');
       final address = remote.endpoint;
       await _repository.update((state) {
@@ -49,6 +78,7 @@ class SyncEngine {
             (state.keyId != null && state.keyId != keyId)) {
           throw _wrongAccount;
         }
+        state.shareClipboard = false;
         state.owner = owner;
         state.keyId = keyId;
         state.endpoint = address;
@@ -66,6 +96,7 @@ class SyncEngine {
     _configuring = true;
     try {
       await _repository.update((state) {
+        state.shareClipboard = false;
         state.endpoint = null;
         state.syncKey = null;
       });
@@ -87,11 +118,11 @@ class SyncEngine {
     };
     events.onListen = () async {
       try {
-        final link = await _repository.read();
-        if (cancelled || !link.connected) return;
+        final link = await _repository.readSyncLink();
+        if (cancelled || link == null) return;
         final remote = await HttpSyncRemote.connect(
-          link.endpoint!,
-          link.syncKey!,
+          link.endpoint,
+          link.syncKey,
         );
         connection = remote;
         if (cancelled || remote.keyId != link.keyId) return;
@@ -120,10 +151,10 @@ class SyncEngine {
   }
 
   Future<SyncReport> _run() async {
-    final link = await _repository.read();
-    if (!link.connected) throw const SyncFailure('请先连接同步服务');
-    final owner = link.owner!;
-    final remote = await _factory(link.endpoint!, link.syncKey!);
+    final link = await _repository.readSyncLink();
+    if (link == null) throw const SyncFailure('请先连接同步服务');
+    final owner = link.owner;
+    final remote = await _factory(link.endpoint, link.syncKey);
     final report = SyncReport();
     try {
       if (link.keyId != null && link.keyId != remote.keyId) throw _wrongAccount;
@@ -132,10 +163,12 @@ class SyncEngine {
       }
       // An active peer can update a note between pull and push. Bound retries
       // so we never spin indefinitely or block further local editing.
+      var cursor = link.cursor;
       for (var round = 0; round < 3; round++) {
-        await _pull(remote, link, report);
+        await _pull(remote, link, report, cursor);
         final current = await _repository.readCurrent(_deviceId);
         _checkLink(current, link);
+        cursor = current.cursor;
         var retry = false;
         RecordFailure? skipped;
         final accepted = <Memo>[];
@@ -179,7 +212,7 @@ class SyncEngine {
           }
         }
         if (!retry) {
-          if (accepted.isNotEmpty) await _pull(remote, link, report);
+          if (accepted.isNotEmpty) await _pull(remote, link, report, cursor);
           if (skipped != null) throw skipped;
           _lastCheck = DateTime.now().toUtc().toIso8601String();
           return report;
@@ -191,7 +224,7 @@ class SyncEngine {
     }
   }
 
-  void _checkLink(MemoLibrary state, MemoLibrary link) {
+  void _checkLink(MemoLibrary state, SyncLink link) {
     if (state.owner != link.owner ||
         state.endpoint != link.endpoint ||
         state.syncKey != link.syncKey) {
@@ -201,12 +234,12 @@ class SyncEngine {
 
   Future<void> _pull(
     SyncRemote remote,
-    MemoLibrary link,
+    SyncLink link,
     SyncReport report,
+    int after,
   ) async {
-    var after = (await _repository.read()).cursor;
     for (var pageIndex = 0; pageIndex < 200; pageIndex++) {
-      final page = await remote.changes(link.owner!, after);
+      final page = await remote.changes(link.owner, after);
       if (page.records.isEmpty) return;
       if (page.cursor <= after) throw const SyncFailure('同步进度无效');
       await _repository.update((state) {

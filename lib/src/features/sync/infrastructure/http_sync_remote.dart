@@ -22,7 +22,7 @@ class HttpSyncRemote implements SyncRemote {
   @override
   String get keyId => _envelope.keyId;
 
-  static Future<HttpSyncRemote> connect(String address, String key) async {
+  static String origin(String address) {
     final uri = Uri.tryParse(address.trim());
     if (uri == null ||
         !uri.hasAuthority ||
@@ -38,6 +38,11 @@ class HttpSyncRemote implements SyncRemote {
                 (uri.host == '127.0.0.1' || uri.host == '::1')))) {
       throw const SyncFailure('请填写 HTTPS 服务器地址。本机测试可使用 http://127.0.0.1:8787');
     }
+    return uri.origin;
+  }
+
+  static Future<HttpSyncRemote> connect(String address, String key) async {
+    final uri = Uri.parse(origin(address));
     final api = HttpSyncRemote._(
       uri.origin,
       await SyncEnvelope.derive(key.trim()),
@@ -49,13 +54,15 @@ class HttpSyncRemote implements SyncRemote {
   Socket? _transport;
 
   // Use an explicit upgrade so even same-host redirects cannot forward auth.
-  Future<WebSocket> subscribe() async {
+  Future<WebSocket> subscribe({bool clipboard = false}) async {
     final random = Random.secure();
     final nonce = base64Encode(List.generate(16, (_) => random.nextInt(256)));
     final accept = await Sha1().hash(
       ascii.encode('${nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11'),
     );
-    final request = await _client.getUrl(Uri.parse('$endpoint/v1/events'));
+    final request = await _client.getUrl(
+      Uri.parse(clipboard ? '$endpoint/v1/clipboard' : '$endpoint/v1/events'),
+    );
     request.followRedirects = false;
     request.headers
       ..set('Authorization', 'Bearer ${_envelope.bearer}')
@@ -86,6 +93,10 @@ class HttpSyncRemote implements SyncRemote {
     )..pingInterval = const Duration(seconds: 30);
   }
 
+  Future<String> issuePair(String id, String box) async =>
+      (await _request('pair', write: {'id': id, 'box': box}))['owner']
+          as String;
+
   Future<Map<String, dynamic>> _request(
     String route, {
     Map<String, Object>? write,
@@ -103,7 +114,9 @@ class HttpSyncRemote implements SyncRemote {
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (write != null) {
         request.headers.contentType = ContentType.json;
-        request.add(utf8.encode(jsonEncode(write)));
+        final body = utf8.encode(jsonEncode(write));
+        if (route == 'pair') request.contentLength = body.length;
+        request.add(body);
       }
       final response = await request.close();
       if (response.statusCode == 401 || response.statusCode == 403) {

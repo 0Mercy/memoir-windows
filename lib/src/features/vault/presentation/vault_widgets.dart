@@ -63,27 +63,37 @@ class VaultPrivacy extends InheritedWidget {
   const VaultPrivacy({
     super.key,
     required this.shown,
+    required this.passwordRequired,
+    required this.refresh,
     required this.reveal,
     required this.lock,
     required this.touch,
     required super.child,
   });
   final Object? shown;
+  final bool passwordRequired;
+  final VoidCallback refresh;
   final ValueChanged<Object?> reveal;
   final VoidCallback lock;
   final VoidCallback touch;
   static VaultPrivacy of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<VaultPrivacy>()!;
   @override
-  bool updateShouldNotify(VaultPrivacy old) => !identical(shown, old.shown);
+  bool updateShouldNotify(VaultPrivacy old) =>
+      !identical(shown, old.shown) || passwordRequired != old.passwordRequired;
 }
 
 class LockButton extends StatelessWidget {
   const LockButton({super.key});
   @override
   Widget build(BuildContext context) => IconButton(
-    tooltip: '立即锁定',
-    icon: const Icon(CupertinoIcons.lock, size: 21),
+    tooltip: VaultPrivacy.of(context).passwordRequired ? '立即锁定' : '收起密码库',
+    icon: Icon(
+      VaultPrivacy.of(context).passwordRequired
+          ? CupertinoIcons.lock
+          : CupertinoIcons.eye_slash,
+      size: 21,
+    ),
     onPressed: VaultPrivacy.of(context).lock,
   );
 }

@@ -294,8 +294,8 @@ class _MemoHomePageState extends State<MemoHomePage> {
       // Keep the open note visible while edits remove its last search match.
       if (memo.id != _activeId &&
           query.isNotEmpty &&
-          !memo.content.toLowerCase().contains(query) &&
-          !memo.title.toLowerCase().contains(query)) {
+          !memo.title.toLowerCase().contains(query) &&
+          !memo.content.toLowerCase().contains(query)) {
         continue;
       }
       if (_pinned(memo)) {

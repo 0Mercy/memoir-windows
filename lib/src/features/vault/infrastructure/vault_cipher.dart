@@ -13,6 +13,10 @@ import '../domain/vault_ports.dart';
 /// backup. Salt, wrapped key and payload are all covered by authentication.
 class VaultCipher {
   static final _magic = ascii.encode('MEMVLT01');
+  static final _deviceMagic = ascii.encode('MEMVLTD1');
+
+  static bool isDevice(Uint8List data) =>
+      data.length >= 8 && listEquals(data.sublist(0, 8), _deviceMagic);
   static const _prefixLength = 8 + 16;
   static const _headerLength = _prefixLength + 12 + 32 + 16;
   static final _aes = AesGcm.with256bits();
@@ -47,13 +51,22 @@ class VaultCipher {
   static SecretBox _box(Uint8List data) =>
       SecretBox.fromConcatenation(data, nonceLength: 12, macLength: 16);
 
-  Future<VaultKey> newKey(String password) async {
+  Future<VaultKey> newKey(String password) => _create(password: password);
+
+  Future<VaultKey> newDeviceKey(Uint8List device) => _create(device: device);
+
+  Future<VaultKey> _create({String? password, Uint8List? device}) async {
     final random = Random.secure();
     final salt = Uint8List.fromList(
       List.generate(16, (_) => random.nextInt(256)),
     );
-    final prefix = Uint8List.fromList([..._magic, ...salt]);
-    final wrapping = await derive(password, salt);
+    final prefix = Uint8List.fromList([
+      ...(device == null ? _magic : _deviceMagic),
+      ...salt,
+    ]);
+    final wrapping = device == null
+        ? await derive(password!, salt)
+        : SecretKeyData(device, overwriteWhenDestroyed: true);
     final dataKey = SecretKeyData.random(length: 32);
     try {
       final wrapped = await _aes.encrypt(
@@ -73,16 +86,28 @@ class VaultCipher {
     }
   }
 
-  Future<VaultKey> unwrap(Uint8List encrypted, String password) async {
+  Future<VaultKey> unwrap(Uint8List encrypted, String password) =>
+      _unwrap(encrypted, password: password);
+
+  Future<VaultKey> unwrapDevice(Uint8List encrypted, Uint8List device) =>
+      _unwrap(encrypted, device: device);
+
+  Future<VaultKey> _unwrap(
+    Uint8List encrypted, {
+    String? password,
+    Uint8List? device,
+  }) async {
     if (encrypted.length > maxVaultSize ||
         encrypted.length <= _headerLength + 28 ||
-        !listEquals(encrypted.sublist(0, 8), _magic)) {
+        !listEquals(
+          encrypted.sublist(0, 8),
+          device == null ? _magic : _deviceMagic,
+        )) {
       throw const VaultException('文件不完整或版本不支持。请使用 Memoir 加密备份。');
     }
-    final wrapping = await derive(
-      password,
-      encrypted.sublist(8, _prefixLength),
-    );
+    final wrapping = device == null
+        ? await derive(password!, encrypted.sublist(8, _prefixLength))
+        : SecretKeyData(device, overwriteWhenDestroyed: true);
     try {
       final bytes = await _aes.decrypt(
         _box(encrypted.sublist(_prefixLength, _headerLength)),
@@ -94,6 +119,7 @@ class VaultCipher {
         encrypted.sublist(0, _headerLength),
       );
     } on SecretBoxAuthenticationError {
+      if (device != null) throw const VaultException('本机密钥不匹配或文件已损坏，原文件未更改。');
       throw _unreadable;
     } finally {
       wrapping.destroy();

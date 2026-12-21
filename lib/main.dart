@@ -57,6 +57,7 @@ Future<MemoirApp> _createApp() async {
         ? VaultService(
             FileVaultStorage(
               File.fromUri(dir.uri.resolve('memoir-vault-v1.enc')),
+              keys: const FlutterSecureKeyStore(),
             ),
             const NativeVaultPlatform(),
           )

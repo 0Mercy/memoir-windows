@@ -8,6 +8,8 @@ import '../domain/vault_entry.dart';
 import '../domain/vault_ports.dart';
 import '../infrastructure/vault_cipher.dart';
 
+enum VaultAccessMode { empty, device, password }
+
 /// One page owns one session. No reference to a note, account, or sync engine.
 class VaultService {
   VaultService(this._storage, this._platform, {VaultCipher? cipher})
@@ -26,6 +28,16 @@ class VaultService {
 
   List<VaultEntry> get entries => _entries;
   bool get unlocked => _key != null;
+  bool get passwordRequired =>
+      _sealed != null && !VaultCipher.isDevice(_sealed!);
+
+  Future<VaultAccessMode> accessMode() async {
+    final data = await _storage.read();
+    if (data == null) return VaultAccessMode.empty;
+    return VaultCipher.isDevice(data)
+        ? VaultAccessMode.device
+        : VaultAccessMode.password;
+  }
 
   Future<bool> exists() async => await _storage.read() != null;
   Future<void> protectWindow(bool active) => _platform.protectWindow(active);
@@ -70,11 +82,34 @@ class VaultService {
     }
   }
 
-  Future<void> unlock(String password) => _run((generation) async {
+  Future<void> unlock(String password) => _unlock(password);
+  Future<void> openDevice() => _unlock(null);
+
+  Future<T> _withDeviceKey<T>(
+    int generation,
+    Future<T> Function(Uint8List) work, {
+    required bool create,
+  }) async {
+    final bytes = await _storage.deviceKey(create: create, expected: _sealed);
+    try {
+      _check(generation);
+      return await work(bytes);
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
+
+  Future<void> _unlock(String? password) => _run((generation) async {
     if (unlocked) throw const VaultException('请先锁定密码库。');
     final data = await _storage.read() ?? (throw _missing);
     _check(generation);
-    final key = await _cipher.unwrap(data, password);
+    final key = password == null
+        ? await _withDeviceKey(
+            generation,
+            (bytes) => _cipher.unwrapDevice(data, bytes),
+            create: false,
+          )
+        : await _cipher.unwrap(data, password);
     try {
       _check(generation);
       final records = await key.open(data);
@@ -110,13 +145,15 @@ class VaultService {
 
   Future<void> _initialize(
     int generation,
-    String password,
+    String? password,
     List<VaultEntry> entries,
   ) async {
-    final problem = passwordError(password);
+    final problem = password == null ? null : passwordError(password);
     if (problem != null) throw VaultException(problem);
     _check(generation);
-    final key = await _cipher.newKey(password);
+    final key = password == null
+        ? await _withDeviceKey(generation, _cipher.newDeviceKey, create: true)
+        : await _cipher.newKey(password);
     try {
       await _write(generation, entries, newKey: key);
     } catch (_) {
@@ -125,12 +162,23 @@ class VaultService {
     }
   }
 
-  Future<void> create(String password) => _run((generation) async {
+  Future<void> create([String? password]) => _run((generation) async {
     if (unlocked || await exists()) throw const VaultException('本机已有密码库，无法覆盖。');
     await _initialize(generation, password, const []);
   });
 
+  Future<void> enablePassword(String password) => _run((generation) async {
+    if (!unlocked || passwordRequired) throw _locked;
+    await _initialize(generation, password, _entries);
+  });
+
+  Future<void> disablePassword(String previous) =>
+      _replacePassword(previous, null);
+
   Future<void> changePassword(String previous, String next) =>
+      _replacePassword(previous, next);
+
+  Future<void> _replacePassword(String previous, String? next) =>
       _run((generation) async {
         final data = _sealed ?? (throw _locked);
         if (previous == next) throw const VaultException('新主密码与原主密码相同。');
@@ -166,14 +214,31 @@ class VaultService {
     }
   }
 
-  Future<bool> exportBackup() => _run((generation) async {
-    final bytes = _sealed ?? (throw _locked);
-    if (!listEquals(await _storage.read(), bytes)) {
-      throw const VaultException('本机文件已变化，请重新解锁后再备份。');
-    }
-    _check(generation);
-    return _platform.saveBackup(Uint8List.fromList(bytes));
-  });
+  Future<bool> exportBackup({String? backupPassword}) =>
+      _run((generation) async {
+        final bytes = _sealed ?? (throw _locked);
+        if (!listEquals(await _storage.read(), bytes)) {
+          throw const VaultException('本机文件已变化，请重新解锁后再备份。');
+        }
+        _check(generation);
+        if (passwordRequired) {
+          return _platform.saveBackup(Uint8List.fromList(bytes));
+        }
+        if (backupPassword == null) throw const VaultException('请设置备份密码。');
+        final problem = passwordError(backupPassword);
+        if (problem != null) {
+          throw VaultException(problem.replaceAll('主密码', '备份密码'));
+        }
+        final backupKey = await _cipher.newKey(backupPassword);
+        try {
+          _check(generation);
+          final portable = await backupKey.seal(_entries);
+          _check(generation);
+          return await _platform.saveBackup(portable);
+        } finally {
+          backupKey.destroy();
+        }
+      });
 
   Future<Uint8List?> pickBackup() => _run((generation) async {
     final data = await _platform.pickBackup();
@@ -189,6 +254,7 @@ class VaultService {
     Uint8List data,
     String password, {
     required bool restore,
+    bool keepPassword = true,
   }) => _run((generation) async {
     if (restore) {
       if (unlocked || await exists()) {
@@ -208,7 +274,7 @@ class VaultService {
     }
     _check(generation);
     if (restore) {
-      await _initialize(generation, password, incoming);
+      await _initialize(generation, keepPassword ? password : null, incoming);
       return incoming.length;
     }
     final merged = _entries.toList();

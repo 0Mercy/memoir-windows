@@ -16,6 +16,8 @@ typedef LibraryView = ({
   String? endpoint,
   String? lastSync,
   bool bound,
+  bool shareClipboard,
+  String? accountLabel,
 });
 
 class MemoService {
@@ -41,6 +43,9 @@ class MemoService {
       endpoint: state.endpoint,
       lastSync: sync.lastCheck ?? state.lastSync,
       bound: state.owner != null,
+      shareClipboard: state.shareClipboard,
+      // Display only. Authorization always uses the full authenticated identity.
+      accountLabel: state.owner?.split('-').first,
     );
   }
 

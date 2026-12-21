@@ -14,6 +14,7 @@ class MemoLibrary {
     this.cursor = 0,
     this.lastSync,
     this.initialized = false,
+    this.shareClipboard = false,
   }) : records = records ?? {};
 
   final Map<String, Memo> records;
@@ -24,6 +25,7 @@ class MemoLibrary {
   int cursor;
   String? lastSync;
   bool initialized;
+  bool shareClipboard;
 
   bool get connected => owner != null && endpoint != null && syncKey != null;
   int get pending => records.values.where((m) => m.syncMeta.pendingSync).length;
@@ -61,6 +63,7 @@ class MemoLibrary {
     cursor: cursor,
     lastSync: lastSync,
     initialized: initialized,
+    shareClipboard: shareClipboard,
   );
 
   Map<String, Object?> toJson() => {
@@ -72,6 +75,7 @@ class MemoLibrary {
     'cursor': cursor,
     'lastSync': lastSync,
     'initialized': initialized,
+    if (shareClipboard) 'shareClipboard': true,
     'records': records.values.map((memo) => memo.toJson()).toList(),
   };
 
@@ -85,6 +89,7 @@ class MemoLibrary {
       cursor: data['cursor'] as int,
       lastSync: data['lastSync'] as String?,
       initialized: data['initialized'] as bool,
+      shareClipboard: data['shareClipboard'] == true,
     );
     if (library.cursor < 0 ||
         (library.endpoint == null) != (library.syncKey == null) ||
@@ -122,6 +127,24 @@ Memo tombstone(String id, String device, [Memo? previous]) => Memo(
   ),
 );
 
+/// Only the connection and authenticated cursor survive across network waits.
+class SyncLink {
+  SyncLink(MemoLibrary state)
+    : shareClipboard = state.shareClipboard,
+      owner = state.owner!,
+      endpoint = state.endpoint!,
+      syncKey = state.syncKey!,
+      keyId = state.keyId,
+      cursor = state.cursor;
+
+  final bool shareClipboard;
+  final String owner;
+  final String endpoint;
+  final String syncKey;
+  final String? keyId;
+  final int cursor;
+}
+
 /// Every local read/modify/write is serialized. Network I/O must be performed
 /// outside these synchronous callbacks so offline edits never wait on a server.
 abstract class MemoRepository {
@@ -136,6 +159,9 @@ abstract class MemoRepository {
   }
 
   Future<MemoLibrary> read() => _run((state) => state.copy(), false);
+  Future<SyncLink?> readSyncLink() =>
+      _run((state) => state.connected ? SyncLink(state) : null, false);
+
   Future<MemoLibrary> readCurrent(String device) async {
     final state = await read();
     final now = DateTime.now().toUtc();

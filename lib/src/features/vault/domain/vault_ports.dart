@@ -12,6 +12,10 @@ class VaultException implements Exception {
 abstract interface class VaultStorage {
   Future<Uint8List?> read();
 
+  /// Returns a disposable copy of the local wrapping key. Provisioning must
+  /// check the current snapshot and must never happen during an unlock.
+  Future<Uint8List> deviceKey({required bool create, Uint8List? expected});
+
   /// Reject a stale editor or a second creator instead of overwriting data.
   Future<void> replace(Uint8List? expected, Uint8List encrypted);
 }

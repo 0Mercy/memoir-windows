@@ -201,7 +201,8 @@ class MemoEditorPageState extends State<MemoEditorPage> {
   }
 
   void _edit(String value) {
-    setState(() => _failed = false);
+    // Only standalone editors need to refresh PopScope as the text changes.
+    if (_failed || widget.onClose == null) setState(() => _failed = false);
     _scheduleSave();
   }
 

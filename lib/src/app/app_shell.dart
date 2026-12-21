@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'startup_page.dart';
+import '../features/sync/application/desktop_clipboard.dart';
 import '../features/vault/application/vault_service.dart';
 import '../features/vault/presentation/vault_page.dart';
 import '../features/sync/presentation/sync_settings_page.dart';
@@ -45,6 +46,31 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  final _clipboard = DesktopClipboard();
+  int _clipChange = 0;
+
+  Future<void> _clipboardMode([bool? enable]) async {
+    if (!DesktopClipboard.supported) return;
+    final ticket = ++_clipChange;
+    if (enable == false) _clipboard.stop();
+    try {
+      final sync = _memoService.sync;
+      final link = enable == null
+          ? await sync.clipboardLink()
+          : await sync.setClipboard(enable);
+      if (mounted && ticket == _clipChange && link != null) {
+        _clipboard.start(link);
+      }
+    } catch (_) {
+      if (mounted && ticket == _clipChange) {
+        _clipboard.stop();
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('剪贴板已停止，未能读取或保存设置')));
+      }
+    }
+  }
+
   bool _settings = false;
   bool _trashOpen = false;
   final _departing = <String>{};
@@ -153,11 +179,13 @@ class _AppShellState extends State<AppShell> {
         }
       },
     );
+    _clipboard.onPause = () => unawaited(_clipboardMode(false));
     _initializeApp();
   }
 
   @override
   void dispose() {
+    _clipboard.dispose();
     _expiry?.cancel();
     _poll?.cancel();
     _stopEvents();
@@ -209,6 +237,11 @@ class _AppShellState extends State<AppShell> {
           if (memo != null) _openMemo(memo, null);
         });
       }
+    }
+    if (!_hasCompletedInitialLoad &&
+        _view.endpoint != null &&
+        _view.shareClipboard) {
+      unawaited(_clipboardMode());
     }
     _hasCompletedInitialLoad = true;
     if (_view.endpoint != null) unawaited(_sync());
@@ -293,23 +326,37 @@ class _AppShellState extends State<AppShell> {
     String? endpoint,
     String? key,
     bool disconnect = false,
+    String? pair,
   }) async {
     if (!mounted || _isLoading || _loadFailed) return;
     if (_isSyncing) {
       _repeat = true;
       return;
     }
-    if (endpoint == null && _view.endpoint == null) return;
-    if (disconnect || endpoint != null) _stopEvents();
+    if (endpoint == null && _view.endpoint == null && pair == null) return;
+    if (disconnect || endpoint != null || pair != null) {
+      ++_clipChange;
+      _clipboard.stop();
+      _stopEvents();
+    }
     _poll?.cancel();
-    setState(() {
+    void beginSync() {
       _isSyncing = true;
       _problem = null;
-    });
+    }
+
+    // Only settings displays busy state. Don't rebuild the whole list on
+    // every background check unless there's an error badge to clear.
+    if (_settings || _problem != null) {
+      setState(beginSync);
+    } else {
+      beginSync();
+    }
     try {
       if (disconnect) {
         await _memoService.sync.disconnect();
       } else {
+        if (pair != null) await _memoService.sync.join(pair);
         if (endpoint != null) await _memoService.sync.connect(endpoint, key!);
         final report = await _memoService.sync.synchronize();
         if (mounted && report.conflicts > 0) {
@@ -749,6 +796,10 @@ class _AppShellState extends State<AppShell> {
       child: !_legacy
           ? SyncSettingsPage(
               view: _view,
+              onPair: (code) => _sync(pair: code),
+              onIssue: _memoService.sync.issuePair,
+              clipboard: DesktopClipboard.supported ? _clipboard : null,
+              onClipboard: _clipboardMode,
               busy: _isSyncing,
               problem: _problem,
               onConnect: (endpoint, key) => _sync(endpoint: endpoint, key: key),

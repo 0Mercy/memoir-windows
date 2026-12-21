@@ -8,6 +8,7 @@
 
 #include "win32_window.h"
 #include "vault_bridge.h"
+#include "clipboard_bridge.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -27,6 +28,7 @@ class FlutterWindow : public Win32Window {
   // The project to run.
   flutter::DartProject project_;
   VaultBridge vault_;
+  ClipboardBridge clipboard_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
