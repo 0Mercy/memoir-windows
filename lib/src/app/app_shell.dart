@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'startup_page.dart';
+import '../features/updates/application/windows_updater.dart';
+import '../features/updates/domain/windows_release.dart';
+import '../features/updates/presentation/update_dialog.dart';
 import '../features/sync/application/desktop_clipboard.dart';
 import '../features/vault/application/vault_service.dart';
 import '../features/vault/presentation/vault_page.dart';
@@ -24,6 +27,7 @@ import 'package:secure_memo_app/src/features/memos/presentation/memo_home_page.d
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
+    this.updater,
     required this.vault,
     required this.initialConfig,
     required this.configStore,
@@ -33,6 +37,7 @@ class AppShell extends StatefulWidget {
     required this.bootstrapService,
   });
 
+  final WindowsUpdater? updater;
   final VaultService? vault;
   final AppConfig initialConfig;
   final AppConfigStore configStore;
@@ -46,6 +51,69 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  final _home = GlobalKey<MemoHomePageState>();
+  bool _manualCheck = false;
+  Completer<void>? _activeSync;
+
+  Future<bool> _prepareUpdate() async {
+    if (!mounted || _loadFailed) return false;
+    if (!_settings && await _home.currentState?.saveBeforeUpdate() != true) {
+      return false;
+    }
+    if (_isSyncing) {
+      _activeSync ??= Completer<void>();
+      try {
+        await _activeSync!.future.timeout(const Duration(seconds: 15));
+      } on TimeoutException {
+        throw const UpdateFailure('备忘录仍在同步，请等同步结束后再试。');
+      }
+    }
+    return mounted && !_loadFailed && !_isSyncing;
+  }
+
+  Future<void> _checkUpdate({bool manual = false}) async {
+    final updater = widget.updater;
+    if (!mounted || updater == null || _manualCheck) return;
+    if (manual) setState(() => _manualCheck = true);
+    try {
+      final result = await updater.check();
+      if (!mounted ||
+          _loadFailed ||
+          !_foreground ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          (!manual && (_manualCheck || _settings || _trashOpen)) ||
+          (manual && (!_settings || _legacy))) {
+        return;
+      }
+      final release = result.release;
+      if (release != null) {
+        unawaited(
+          showDialog<void>(
+            context: context,
+            builder: (_) => UpdateDialog(
+              updater: updater,
+              current: result.current,
+              release: release,
+              prepareExit: _prepareUpdate,
+            ),
+          ),
+        );
+      } else if (manual) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Memoir ${result.current} 已是最新版本')),
+        );
+      }
+    } on UpdateFailure catch (failure) {
+      if (manual && mounted && _settings) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(failure.message)));
+      }
+    } finally {
+      if (manual && mounted) setState(() => _manualCheck = false);
+    }
+  }
+
   final _clipboard = DesktopClipboard();
   int _clipChange = 0;
 
@@ -243,6 +311,13 @@ class _AppShellState extends State<AppShell> {
         _view.shareClipboard) {
       unawaited(_clipboardMode());
     }
+    if (!_hasCompletedInitialLoad && widget.updater != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(widget.updater!.cleanCache());
+        unawaited(_checkUpdate());
+      });
+    }
     _hasCompletedInitialLoad = true;
     if (_view.endpoint != null) unawaited(_sync());
 
@@ -376,6 +451,8 @@ class _AppShellState extends State<AppShell> {
       } catch (_) {
         if (mounted) setState(() => _loadFailed = true);
       }
+      _activeSync?.complete();
+      _activeSync = null;
       if (mounted) {
         setState(() => _isSyncing = false);
         _scheduleSync();
@@ -750,6 +827,7 @@ class _AppShellState extends State<AppShell> {
     }
     if (!_settings) {
       return MemoHomePage(
+        key: widget.updater == null ? null : _home,
         initialId: switch (widget.configStore.editorPosition) {
           (open: true, id: final id, offset: _, scroll: _) => id,
           _ => null,
@@ -795,6 +873,19 @@ class _AppShellState extends State<AppShell> {
       },
       child: !_legacy
           ? SyncSettingsPage(
+              updateTile: widget.updater == null
+                  ? null
+                  : ListTile(
+                      leading: const Icon(CupertinoIcons.arrow_down_circle),
+                      title: Text(_manualCheck ? '正在检查更新…' : '检查更新'),
+                      subtitle: const Text('从 GitHub Releases 检查 Windows 版本'),
+                      trailing: _manualCheck
+                          ? const CupertinoActivityIndicator()
+                          : const Icon(CupertinoIcons.chevron_right, size: 16),
+                      onTap: _manualCheck
+                          ? null
+                          : () => _checkUpdate(manual: true),
+                    ),
               view: _view,
               onPair: (code) => _sync(pair: code),
               onIssue: _memoService.sync.issuePair,

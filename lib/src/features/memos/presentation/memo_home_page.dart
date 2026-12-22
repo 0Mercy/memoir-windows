@@ -80,10 +80,10 @@ class MemoHomePage extends StatefulWidget {
   final Future<void> Function()? onRefresh;
 
   @override
-  State<MemoHomePage> createState() => _MemoHomePageState();
+  State<MemoHomePage> createState() => MemoHomePageState();
 }
 
-class _MemoHomePageState extends State<MemoHomePage> {
+class MemoHomePageState extends State<MemoHomePage> {
   var _editorKey = GlobalKey<MemoEditorPageState>();
   String? _activeId;
   bool _draft = false;
@@ -129,6 +129,12 @@ class _MemoHomePageState extends State<MemoHomePage> {
   }
 
   bool _switching = false;
+  Future<bool> saveBeforeUpdate() async {
+    if (_working || _switching) return false;
+    final editor = _editorKey.currentState;
+    return editor == null || await editor.saveBeforeSwitch();
+  }
+
   bool get _desktop => switch (Theme.of(context).platform) {
     TargetPlatform.macOS || TargetPlatform.windows => true,
     _ => false,

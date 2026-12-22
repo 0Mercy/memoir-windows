@@ -19,7 +19,9 @@ class SyncSettingsPage extends StatefulWidget {
     required this.onIssue,
     required this.clipboard,
     required this.onClipboard,
+    this.updateTile,
   });
+  final Widget? updateTile;
   final LibraryView view;
   final bool busy;
   final String? problem;
@@ -436,6 +438,10 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                       ),
                     ),
                   ]),
+                ],
+                if (widget.updateTile case final tile?) ...[
+                  const SizedBox(height: 18),
+                  group([tile]),
                 ],
               ],
             ),

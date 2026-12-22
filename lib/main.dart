@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -20,6 +21,8 @@ import 'package:secure_memo_app/src/features/vault/infrastructure/vault_storage.
 import 'package:secure_memo_app/src/features/vault/infrastructure/vault_platform.dart';
 import 'src/app/notes_theme.dart';
 import 'src/app/startup_page.dart';
+import 'src/features/updates/application/windows_updater.dart';
+import 'src/features/updates/infrastructure/github_releases.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -53,6 +56,9 @@ Future<MemoirApp> _createApp() async {
   );
 
   return MemoirApp(
+    updater: Platform.isWindows && Abi.current() == Abi.windowsX64
+        ? WindowsUpdater(GitHubReleases())
+        : null,
     vault: Platform.isMacOS || Platform.isIOS || Platform.isWindows
         ? VaultService(
             FileVaultStorage(
@@ -106,6 +112,7 @@ class _MemoirBootstrapState extends State<MemoirBootstrap> {
 class MemoirApp extends StatelessWidget {
   const MemoirApp({
     super.key,
+    this.updater,
     this.vault,
     required this.appConfig,
     required this.configStore,
@@ -115,6 +122,7 @@ class MemoirApp extends StatelessWidget {
     required this.bootstrapService,
   });
 
+  final WindowsUpdater? updater;
   final VaultService? vault;
   final AppConfig appConfig;
   final AppConfigStore configStore;
@@ -131,6 +139,7 @@ class MemoirApp extends StatelessWidget {
       theme: notesTheme(Brightness.light),
       darkTheme: notesTheme(Brightness.dark),
       home: AppShell(
+        updater: updater,
         vault: vault,
         initialConfig: appConfig,
         configStore: configStore,

@@ -1,8 +1,46 @@
 #include "flutter_window.h"
 
+#include <shlobj.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
 #include <optional>
+#include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+constexpr UINT kExitForUpdate = WM_APP + 162;
+
+// Retain Windows' Internet attachment checks and interactive installer UI.
+// Never pass release notes, switches or command lines to a shell.
+bool OpenInstaller(HWND owner, const std::string& path) {
+  if (path.empty() || path.size() > 32767 || path.find('\0') != std::string::npos)
+    return false;
+  std::wstring local(path.size(), L'\0');
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+      path.data(), static_cast<int>(path.size()), local.data(),
+      static_cast<int>(local.size()));
+  if (size <= 0) return false;
+  local.resize(size);
+  const auto name = local.substr(local.find_last_of(L"\\/") + 1);
+  if (name.rfind(L"Memoir-Setup-", 0) != 0 || name.size() < 22 ||
+      name.compare(name.size() - 8, 8, L"-x64.exe") != 0)
+    return false;
+  IAttachmentExecute* attachment = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_AttachmentServices, nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&attachment))))
+    return false;
+  HANDLE process = nullptr;
+  const bool started =
+      SUCCEEDED(attachment->SetLocalPath(local.c_str())) &&
+      SUCCEEDED(attachment->SetSource(L"https://github.com/0Mercy/memoir-windows/releases/")) &&
+      attachment->Execute(owner, L"open", &process) == S_OK;
+  if (process) CloseHandle(process);
+  attachment->Release();
+  return started;
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +63,26 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<> updates(flutter_controller_->engine()->messenger(),
+      "memoir/windows_updates", &flutter::StandardMethodCodec::GetInstance());
+  updates.SetMethodCallHandler([this](const flutter::MethodCall<>& call,
+      std::unique_ptr<flutter::MethodResult<>> result) {
+    if (call.method_name() == "version") {
+      const std::string version = std::to_string(FLUTTER_VERSION_MAJOR) + "." +
+          std::to_string(FLUTTER_VERSION_MINOR) + "." +
+          std::to_string(FLUTTER_VERSION_PATCH);
+      return result->Success(flutter::EncodableValue(version));
+    }
+    if (call.method_name() != "launchInstaller") return result->NotImplemented();
+    const auto path = std::get_if<std::string>(call.arguments());
+    if (update_started_ || !path || !OpenInstaller(GetHandle(), *path)) {
+      return result->Error("INSTALLER_NOT_OPENED");
+    }
+    update_started_ = true;
+    result->Success();
+    // Exit even when normal close is set to minimize to the system tray.
+    PostMessageW(GetHandle(), kExitForUpdate, 0, 0);
+  });
   vault_.Register(GetHandle(), flutter_controller_->engine()->messenger());
   clipboard_.Register(GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -67,6 +125,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case kExitForUpdate:
+      if (update_started_) DestroyWindow(hwnd);
+      return 0;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
