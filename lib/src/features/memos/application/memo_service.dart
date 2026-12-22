@@ -1,3 +1,4 @@
+import '../domain/memo_image.dart';
 import 'package:secure_memo_app/src/core/utils/memo_title.dart';
 import 'package:secure_memo_app/src/features/memos/domain/memo.dart';
 import 'package:secure_memo_app/src/features/memos/domain/memo_repository.dart';
@@ -166,6 +167,7 @@ class MemoService {
     int version = 1,
     Memo? editing,
     String? initialFolder,
+    Map<String, MemoImage>? images,
   }) async {
     final memo = await _repository.update((state) {
       final previous = state.records[editing?.id ?? id];
@@ -174,11 +176,51 @@ class MemoService {
       final stale =
           editing != null && (previous == null || !previous.sameText(editing));
       final base = stale ? null : previous;
+      final refs =
+          images ??
+          editing?.images ??
+          base?.images ??
+          const <String, MemoImage>{};
+      final markers = MemoImage.marker
+          .allMatches(content)
+          .map((m) => m[0]!)
+          .toSet();
+      final used = {
+        for (final e in refs.entries)
+          if (markers.contains(e.key)) e.key: e.value,
+      };
+      for (final image in used.values) {
+        final old = state.records[image.id];
+        if (old != null && old.photo != null) {
+          if (old.retiring) {
+            state.records[image.id] = old.copyWith(retiring: false);
+          }
+          continue;
+        }
+        if (!image.available) continue;
+        if (old != null && !old.deleted) throw StateError('图片编号冲突');
+        state.records[image.id] = Memo(
+          id: image.id,
+          title: '',
+          content: '',
+          deleted: true,
+          updatedAt: DateTime.now().toUtc().toIso8601String(),
+          photo: image,
+          syncMeta: SyncMeta(
+            deviceId: _deviceId,
+            version: (old?.syncMeta.version ?? 0) + 1,
+            pendingSync: true,
+            lastSyncedAt: null,
+            remoteVersion: old?.syncMeta.remoteVersion ?? 0,
+          ),
+        );
+      }
       final saved = Memo(
         id: stale
             ? const Uuid().v4()
             : (editing?.id ?? id ?? const Uuid().v4()),
-        title: deriveMemoTitle(content),
+        title: deriveMemoTitle(readableText(content, used)),
+        images: used,
         content: content,
         conflict: stale,
         updatedAt: DateTime.now().toUtc().toIso8601String(),
@@ -191,6 +233,12 @@ class MemoService {
         ),
       );
       state.records[saved.id] = saved;
+      if (base != null) {
+        state.removeUnused(
+          base.images.values.map((image) => image.id),
+          _deviceId,
+        );
+      }
       if (previous == null &&
           initialFolder != null &&
           state.records[initialFolder]?.folderName != null) {
@@ -283,8 +331,18 @@ class MemoService {
           }
           final next = tombstone(current.id, _deviceId, current);
           state.records[current.id] = restore
-              ? next.copyWith(deleted: false, content: current.trashContent)
+              ? next.copyWith(
+                  deleted: false,
+                  content: current.trashContent,
+                  images: current.images,
+                )
               : next;
+          if (!restore) {
+            state.removeUnused(
+              current.images.values.map((image) => image.id),
+              _deviceId,
+            );
+          }
         }
       });
 

@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../domain/memo.dart';
 import 'memo_actions.dart';
+import 'memo_columns.dart';
 
 typedef EditFolder = Future<void> Function(String? id, String? name);
 typedef FileMemo = void Function(Memo memo, String folderId);
@@ -52,6 +53,7 @@ class MemoSidebar extends StatelessWidget {
     required this.edit,
     required this.move,
     this.glass = false,
+    required this.onHide,
     required this.trashCount,
     required this.onTrash,
     required this.onVault,
@@ -63,6 +65,7 @@ class MemoSidebar extends StatelessWidget {
   final EditFolder edit;
   final FileMemo move;
   final bool glass;
+  final VoidCallback onHide;
   final int trashCount;
   final VoidCallback onTrash;
   final VoidCallback? onVault;
@@ -219,29 +222,67 @@ class MemoSidebar extends StatelessWidget {
       );
     }
 
+    final platform = Theme.of(context).platform;
+    final mac = platform == TargetPlatform.macOS;
+    final tint = dark ? const Color(0xff242426) : const Color(0xfff2f2f4);
     return Material(
-      color: (dark ? const Color(0xff242426) : const Color(0xfff2f2f4))
-          .withValues(alpha: glass ? .48 : 1),
+      color: platform == TargetPlatform.windows
+          ? colors.surface
+          : tint.withValues(alpha: glass ? .48 : 1),
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (glass) const SizedBox(height: 32),
+            MacWindowDragArea(
+              child: Padding(
+                // Keep controls below the standard macOS window buttons.
+                padding: EdgeInsets.fromLTRB(9, mac ? 24 : 0, 9, 0),
+                child: SizedBox(
+                  height: memoToolbarHeight,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: '隐藏边栏',
+                        onPressed: onHide,
+                        icon: Icon(
+                          CupertinoIcons.sidebar_left,
+                          size: desktop ? 18 : 22,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Expanded(
+                        child: IgnorePointer(
+                          child: Text(
+                            '文件夹',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: desktop ? 14 : 17,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '新建文件夹',
+                        onPressed: () => _edit(context),
+                        icon: Icon(
+                          CupertinoIcons.folder_badge_plus,
+                          size: desktop ? 19 : 22,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
             Expanded(
               child: ListView(
-                padding: EdgeInsets.fromLTRB(11, glass ? 9 : 20, 11, 12),
+                padding: const EdgeInsets.fromLTRB(11, 4, 11, 12),
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(11, 2, 0, 10),
-                    child: Text(
-                      '文件夹',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: desktop ? 12 : 13,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
                   row(null, '全部备忘录', CupertinoIcons.tray_full),
                   row('', '未分类', CupertinoIcons.folder),
                   for (final f in folders.entries)
@@ -264,22 +305,6 @@ class MemoSidebar extends StatelessWidget {
                     action: onTrash,
                   ),
                 ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: TextButton.icon(
-                style: TextButton.styleFrom(
-                  alignment: Alignment.centerLeft,
-                  foregroundColor: colors.onSurface,
-                ),
-                onPressed: () => _edit(context),
-                icon: Icon(
-                  CupertinoIcons.folder_badge_plus,
-                  size: desktop ? 17 : 19,
-                  color: colors.onSurfaceVariant,
-                ),
-                label: const Text('新建文件夹'),
               ),
             ),
           ],

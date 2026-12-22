@@ -1,7 +1,8 @@
+import '../features/memos/infrastructure/note_images.dart';
 import 'dart:async';
 import 'startup_page.dart';
-import '../features/updates/application/windows_updater.dart';
-import '../features/updates/domain/windows_release.dart';
+import '../features/updates/application/desktop_updater.dart';
+import '../features/updates/domain/desktop_release.dart';
 import '../features/updates/presentation/update_dialog.dart';
 import '../features/sync/application/desktop_clipboard.dart';
 import '../features/vault/application/vault_service.dart';
@@ -37,7 +38,7 @@ class AppShell extends StatefulWidget {
     required this.bootstrapService,
   });
 
-  final WindowsUpdater? updater;
+  final DesktopUpdater? updater;
   final VaultService? vault;
   final AppConfig initialConfig;
   final AppConfigStore configStore;
@@ -71,7 +72,10 @@ class _AppShellState extends State<AppShell> {
     return mounted && !_loadFailed && !_isSyncing;
   }
 
-  Future<void> _checkUpdate({bool manual = false}) async {
+  Future<void> _checkUpdate({
+    bool manual = false,
+    bool fromMenu = false,
+  }) async {
     final updater = widget.updater;
     if (!mounted || updater == null || _manualCheck) return;
     if (manual) setState(() => _manualCheck = true);
@@ -82,7 +86,7 @@ class _AppShellState extends State<AppShell> {
           !_foreground ||
           ModalRoute.of(context)?.isCurrent != true ||
           (!manual && (_manualCheck || _settings || _trashOpen)) ||
-          (manual && (!_settings || _legacy))) {
+          (manual && !fromMenu && (!_settings || _legacy))) {
         return;
       }
       final release = result.release;
@@ -100,11 +104,17 @@ class _AppShellState extends State<AppShell> {
         );
       } else if (manual) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Memoir ${result.current} 已是最新版本')),
+          SnackBar(
+            content: Text(
+              updater.platform == UpdatePlatform.macOS
+                  ? 'Memoir ${result.current} · 暂无可用的 Mac 更新'
+                  : 'Memoir ${result.current} 已是最新版本',
+            ),
+          ),
         );
       }
     } on UpdateFailure catch (failure) {
-      if (manual && mounted && _settings) {
+      if (manual && mounted && (_settings || fromMenu)) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(failure.message)));
@@ -253,6 +263,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    widget.updater?.bindMenu(null);
     _clipboard.dispose();
     _expiry?.cancel();
     _poll?.cancel();
@@ -314,6 +325,9 @@ class _AppShellState extends State<AppShell> {
     if (!_hasCompletedInitialLoad && widget.updater != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        widget.updater!.bindMenu(
+          () => _checkUpdate(manual: true, fromMenu: true),
+        );
         unawaited(widget.updater!.cleanCache());
         unawaited(_checkUpdate());
       });
@@ -402,6 +416,7 @@ class _AppShellState extends State<AppShell> {
     String? key,
     bool disconnect = false,
     String? pair,
+    String? invitation,
   }) async {
     if (!mounted || _isLoading || _loadFailed) return;
     if (_isSyncing) {
@@ -432,7 +447,13 @@ class _AppShellState extends State<AppShell> {
         await _memoService.sync.disconnect();
       } else {
         if (pair != null) await _memoService.sync.join(pair);
-        if (endpoint != null) await _memoService.sync.connect(endpoint, key!);
+        if (endpoint != null) {
+          await _memoService.sync.connect(
+            endpoint,
+            key!,
+            invitation: invitation,
+          );
+        }
         final report = await _memoService.sync.synchronize();
         if (mounted && report.conflicts > 0) {
           ScaffoldMessenger.of(
@@ -560,10 +581,12 @@ class _AppShellState extends State<AppShell> {
       ),
       updates: onClose == null ? _updates.stream : null,
       onRefresh: _view.endpoint == null ? null : () => _sync(),
-      save: (previous, text) async {
+      importImage: importNoteImage,
+      save: (previous, text, images) async {
         final stored = await _memoService.saveMemo(
           editing: previous,
           content: text,
+          images: images,
           initialFolder: initialFolder,
         );
         if (onClose != null) {
@@ -607,6 +630,16 @@ class _AppShellState extends State<AppShell> {
     final service = widget.vault;
     if (service == null || ModalRoute.of(context)?.isCurrent != true) return;
     FocusScope.of(context).unfocus();
+    if (Theme.of(context).platform == TargetPlatform.iOS) {
+      await Navigator.of(context).push<void>(
+        CupertinoPageRoute<void>(
+          allowSnapshotting: false,
+          builder: (_) =>
+              NavigatorPopHandler<void>(child: VaultPage(service: service)),
+        ),
+      );
+      return;
+    }
     await Navigator.of(context).push<void>(
       PageRouteBuilder<void>(
         pageBuilder: (_, _, _) => VaultPage(service: service),
@@ -878,7 +911,9 @@ class _AppShellState extends State<AppShell> {
                   : ListTile(
                       leading: const Icon(CupertinoIcons.arrow_down_circle),
                       title: Text(_manualCheck ? '正在检查更新…' : '检查更新'),
-                      subtitle: const Text('从 GitHub Releases 检查 Windows 版本'),
+                      subtitle: Text(
+                        '从 GitHub Releases 检查 ${widget.updater!.platform.label} 版本',
+                      ),
                       trailing: _manualCheck
                           ? const CupertinoActivityIndicator()
                           : const Icon(CupertinoIcons.chevron_right, size: 16),
@@ -889,6 +924,9 @@ class _AppShellState extends State<AppShell> {
               view: _view,
               onPair: (code) => _sync(pair: code),
               onIssue: _memoService.sync.issuePair,
+              invitation: _memoService.sync.invitation,
+              onRegister: (endpoint, code, key) =>
+                  _sync(endpoint: endpoint, key: key, invitation: code),
               clipboard: DesktopClipboard.supported ? _clipboard : null,
               onClipboard: _clipboardMode,
               busy: _isSyncing,

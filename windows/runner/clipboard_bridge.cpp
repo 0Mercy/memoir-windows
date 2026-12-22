@@ -176,9 +176,10 @@ bool ClipboardBridge::Handle(UINT message, WPARAM id, LPARAM param) {
     POINT point{};
     GetCursorPos(&point);
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, L"\u6253\u5f00 Memoir");
-    AppendMenuW(menu, MF_STRING, 2, L"\u5173\u95ed\u8de8\u8bbe\u5907\u526a\u8d34\u677f");
-    AppendMenuW(menu, MF_STRING, 3, L"\u9000\u51fa Memoir");
+    const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+    AppendMenuW(menu, MF_STRING, 1, chinese ? L"\u6253\u5f00 Memoir" : L"Open Memoir");
+    AppendMenuW(menu, MF_STRING, 2, chinese ? L"\u5173\u95ed\u8de8\u8bbe\u5907\u526a\u8d34\u677f" : L"Turn Off Cross-Device Clipboard");
+    AppendMenuW(menu, MF_STRING, 3, chinese ? L"\u9000\u51fa Memoir" : L"Quit Memoir");
     SetForegroundWindow(window_);
     command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr);
     DestroyMenu(menu);

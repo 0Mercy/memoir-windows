@@ -84,7 +84,11 @@ class _VaultBrowserState extends State<VaultBrowser> {
   }
 
   Future<void> _settings() async {
-    await vaultRoute<void>(context, VaultSettings(service: service));
+    await vaultRoute<void>(
+      context,
+      VaultSettings(service: service),
+      swipeBack: true,
+    );
     if (mounted) setState(() {});
   }
 

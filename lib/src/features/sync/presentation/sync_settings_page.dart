@@ -1,4 +1,6 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
+import '../application/sync_engine.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import '../../memos/application/memo_service.dart';
@@ -20,8 +22,12 @@ class SyncSettingsPage extends StatefulWidget {
     required this.clipboard,
     required this.onClipboard,
     this.updateTile,
+    this.invitation,
+    this.onRegister,
   });
   final Widget? updateTile;
+  final Future<String?> Function({required bool issue})? invitation;
+  final Future<void> Function(String, String, String)? onRegister;
   final LibraryView view;
   final bool busy;
   final String? problem;
@@ -44,6 +50,145 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
   bool _useKey = false;
   final _pair = TextEditingController();
 
+  bool _allowed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _permissions();
+  }
+
+  Future<void> _permissions() async {
+    final view = widget.view;
+    if (view.endpoint == null || widget.invitation == null) return;
+    try {
+      final result = await widget.invitation!(issue: false);
+      if (mounted &&
+          view.endpoint == widget.view.endpoint &&
+          view.accountLabel == widget.view.accountLabel) {
+        setState(() => _allowed = result != null);
+      }
+    } catch (_) {
+      // Older servers still support ordinary sync and device pairing.
+    }
+  }
+
+  Future<void> _invite() async {
+    setState(() => _issuing = true);
+    try {
+      final code = await widget.invitation!(issue: true);
+      if (!mounted || code == null || widget.view.endpoint == null) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('邀请朋友注册'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('仅供一人注册独立账号，7 天内有效。请私下发送，切勿发送你的设备配对码。'),
+                const SizedBox(height: 14),
+                SelectableText(
+                  code,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(widget.view.endpoint!),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              icon: const Icon(CupertinoIcons.doc_on_doc, size: 18),
+              label: const Text('复制邀请码'),
+              onPressed: () async {
+                try {
+                  await Clipboard.setData(ClipboardData(text: code));
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已复制邀请码，请私下发送给朋友')),
+                    );
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('复制失败，请手动选择邀请码')),
+                    );
+                  }
+                }
+              },
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('完成'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('生成邀请码失败，请检查权限、网络或未使用的邀请码数量')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _issuing = false);
+    }
+  }
+
+  Future<void> _register() async {
+    final signup = await showDialog<({String code, String server})>(
+      context: context,
+      builder: (_) => const _SignupDialog(),
+    );
+    if (signup == null || !mounted || widget.view.bound) return;
+    final key = SyncEngine.newRecoveryKey();
+    final accepted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('保存你的恢复密钥'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('请存入安全的密码管理器。密钥仅在这里显示一次，遗失后管理员无法找回。复制时请注意系统剪贴板共享。'),
+              const SizedBox(height: 14),
+              SelectableText(
+                key,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('确认后创建独立账号，本机全部备忘录将加密同步至 ${signup.server}。密码库仅保留在本机。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('已保存，注册并同步'),
+          ),
+        ],
+      ),
+    );
+    if (accepted == true && mounted && !widget.view.bound) {
+      await widget.onRegister!(signup.server, signup.code, key);
+    }
+  }
+
   Future<void> _issue() async {
     setState(() => _issuing = true);
     try {
@@ -58,7 +203,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                SelectableText(
                   code,
                   style: const TextStyle(
                     fontFamily: 'monospace',
@@ -74,6 +219,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
             ),
           ),
           actions: [
+            _CopyPairCode(code: code),
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('完成'),
@@ -90,6 +236,38 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
     } finally {
       if (mounted) setState(() => _issuing = false);
     }
+  }
+
+  Future<void> _pastePair() async {
+    final previous = _pair.text;
+    String? code;
+    try {
+      code = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法读取剪贴板，请在输入框中手动粘贴')));
+      }
+      return;
+    }
+    if (!mounted ||
+        widget.busy ||
+        _useKey ||
+        widget.view.endpoint != null ||
+        _pair.text != previous) {
+      return;
+    }
+    if (code == null || !SyncEngine.validPairCode(code)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('剪贴板中没有完整的配对码')));
+      return;
+    }
+    _pair.value = TextEditingValue(
+      text: code,
+      selection: TextSelection.collapsed(offset: code.length),
+    );
   }
 
   Future<void> _join() async {
@@ -152,6 +330,10 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
   @override
   void didUpdateWidget(SyncSettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.view.endpoint != oldWidget.view.endpoint) {
+      _allowed = false;
+      _permissions();
+    }
     if (widget.view.endpoint != null && oldWidget.view.endpoint == null) {
       _pair.clear();
       _key.clear();
@@ -296,6 +478,21 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                 ]),
                 const SizedBox(height: 24),
                 if (!connected) ...[
+                  if (!view.bound && widget.onRegister != null) ...[
+                    group([
+                      ListTile(
+                        leading: const Icon(CupertinoIcons.envelope),
+                        title: const Text('使用邀请码注册'),
+                        subtitle: const Text('创建独立账号，同步自己的备忘录'),
+                        trailing: const Icon(
+                          CupertinoIcons.chevron_right,
+                          size: 16,
+                        ),
+                        onTap: widget.busy ? null : _register,
+                      ),
+                    ]),
+                    const SizedBox(height: 18),
+                  ],
                   Text(
                     view.bound ? '重新连接' : '在其他设备上继续',
                     style: const TextStyle(
@@ -334,10 +531,18 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                         enableSuggestions: false,
                         enableIMEPersonalizedLearning: false,
                         onSubmitted: (_) => _join(),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: '一次性配对码',
                           hintText: '含服务地址的完整配对码',
-                          contentPadding: EdgeInsets.all(16),
+                          contentPadding: const EdgeInsets.all(16),
+                          suffixIcon: IconButton(
+                            tooltip: '粘贴配对码',
+                            icon: const Icon(
+                              CupertinoIcons.doc_on_clipboard,
+                              size: 20,
+                            ),
+                            onPressed: widget.busy ? null : _pastePair,
+                          ),
                         ),
                       ),
                     ])
@@ -413,6 +618,15 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                       subtitle: const Text('将另一台设备加入同一账号'),
                       onTap: widget.busy || _issuing ? null : _issue,
                     ),
+                    if (_allowed) ...[
+                      const Divider(indent: 18),
+                      ListTile(
+                        leading: const Icon(CupertinoIcons.envelope),
+                        title: const Text('生成邀请码'),
+                        subtitle: const Text('邀请朋友注册独立账号，不共享你的内容'),
+                        onTap: widget.busy || _issuing ? null : _invite,
+                      ),
+                    ],
                     if (widget.clipboard case final status?) ...[
                       const Divider(indent: 18),
                       ValueListenableBuilder<String>(
@@ -450,4 +664,117 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
       ),
     );
   }
+}
+
+class _SignupDialog extends StatefulWidget {
+  const _SignupDialog();
+  @override
+  State<_SignupDialog> createState() => _SignupDialogState();
+}
+
+class _SignupDialogState extends State<_SignupDialog> {
+  final _form = GlobalKey<FormState>();
+  String code = '', server = SyncEngine.defaultServer;
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('使用邀请码注册'),
+    content: SingleChildScrollView(
+      child: Form(
+        key: _form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                labelText: '一次性邀请码',
+                hintText: 'MEMO-…',
+              ),
+              onChanged: (v) => code = v.trim().toUpperCase(),
+              validator: (_) =>
+                  SyncEngine.validCode(code) ? null : '请填写完整的 MEMO 邀请码',
+            ),
+            TextFormField(
+              initialValue: server,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(labelText: '同步服务器'),
+              onChanged: (v) => server = v.trim(),
+              validator: (_) {
+                final uri = Uri.tryParse(server);
+                return uri != null &&
+                        uri.scheme == 'https' &&
+                        uri.host.isNotEmpty &&
+                        uri.userInfo.isEmpty &&
+                        !uri.hasQuery &&
+                        !uri.hasFragment &&
+                        (uri.path.isEmpty || uri.path == '/')
+                    ? null
+                    : '请填写 HTTPS 服务地址';
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(context, (code: code, server: server));
+          }
+        },
+        child: const Text('下一步'),
+      ),
+    ],
+  );
+}
+
+class _CopyPairCode extends StatefulWidget {
+  const _CopyPairCode({required this.code});
+  final String code;
+
+  @override
+  State<_CopyPairCode> createState() => _CopyPairCodeState();
+}
+
+class _CopyPairCodeState extends State<_CopyPairCode> {
+  bool _copying = false;
+  bool _copied = false;
+  bool _failed = false;
+
+  Future<void> _copy() async {
+    setState(() => _copying = true);
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.code));
+      _copied = true;
+      _failed = false;
+    } catch (_) {
+      _copied = false;
+      _failed = true;
+    } finally {
+      if (mounted) setState(() => _copying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    onPressed: _copying ? null : _copy,
+    icon: Icon(
+      _copied ? CupertinoIcons.check_mark : CupertinoIcons.doc_on_doc,
+      size: 18,
+    ),
+    label: Text(
+      _copied
+          ? '已复制配对码'
+          : _failed
+          ? '复制失败，重试'
+          : '复制配对码',
+    ),
+  );
 }

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../application/windows_updater.dart';
-import '../domain/windows_release.dart';
+import '../application/desktop_updater.dart';
+import '../domain/desktop_release.dart';
 
 class UpdateDialog extends StatefulWidget {
   const UpdateDialog({
@@ -12,9 +12,9 @@ class UpdateDialog extends StatefulWidget {
     required this.prepareExit,
   });
 
-  final WindowsUpdater updater;
+  final DesktopUpdater updater;
   final String current;
-  final WindowsRelease release;
+  final DesktopRelease release;
   final Future<bool> Function() prepareExit;
 
   @override
@@ -75,6 +75,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final release = widget.release;
+    final mac = release.platform == UpdatePlatform.macOS;
     final size = (release.size / 1048576).toStringAsFixed(1);
     final progress = _progress;
     return PopScope(
@@ -90,11 +91,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('当前版本 ${widget.current}  ·  Windows x64  ·  $size MiB'),
+              Text(
+                '当前版本 ${widget.current}  ·  ${release.platform.label}  ·  $size MiB',
+              ),
               const SizedBox(height: 12),
               if (progress == null) ...[
-                const Text(
-                  '选择更新后，将从 GitHub 下载安装包并校验。安装向导打开后，Memoir 会退出。你可以在安装完成后重新打开它。',
+                Text(
+                  mac
+                      ? '确认后从 GitHub 下载并校验磁盘映像，随后在访达中显示。请自行打开 DMG 安装，Memoir 不会自动退出或替换。'
+                      : '选择更新后，将从 GitHub 下载安装包并校验。安装向导打开后，Memoir 会退出。你可以在安装完成后重新打开它。',
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
@@ -125,7 +130,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
             child: Text(progress == null ? '稍后提醒' : '取消下载'),
           ),
           if (progress == null)
-            FilledButton(onPressed: _install, child: const Text('立即更新')),
+            FilledButton(
+              onPressed: _install,
+              child: Text(mac ? '下载更新' : '立即更新'),
+            ),
         ],
       ),
     );

@@ -14,26 +14,34 @@ Future<MemoAction?> showMemoActions(
   Offset point, {
   bool canDelete = true,
   bool? pinned,
-}) => _showActions<MemoAction>(context, point, [
-  if (pinned != null) ...[
-    (
-      MemoAction.pin,
-      pinned ? '取消置顶' : '置顶',
-      pinned ? CupertinoIcons.pin_slash : CupertinoIcons.pin,
-    ),
-    (MemoAction.move, '移动到…', CupertinoIcons.folder),
-    null,
-  ],
-  (MemoAction.copy, '复制', CupertinoIcons.doc_on_doc),
-  if (canDelete) ...[null, (MemoAction.delete, '删除', CupertinoIcons.trash)],
-], destructive: MemoAction.delete);
-
-Future<FolderAction?> showFolderActions(BuildContext context, Offset point) =>
-    _showActions<FolderAction>(context, point, [
-      (FolderAction.rename, '重命名', CupertinoIcons.pencil),
+}) {
+  final zh = Localizations.localeOf(context).languageCode == 'zh';
+  return _showActions<MemoAction>(context, point, [
+    if (pinned != null) ...[
+      (
+        MemoAction.pin,
+        pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin'),
+        pinned ? CupertinoIcons.pin_slash : CupertinoIcons.pin,
+      ),
+      (MemoAction.move, zh ? '移动到…' : 'Move to…', CupertinoIcons.folder),
       null,
-      (FolderAction.remove, '移除文件夹', CupertinoIcons.trash),
-    ], destructive: FolderAction.remove);
+    ],
+    (MemoAction.copy, zh ? '复制' : 'Copy', CupertinoIcons.doc_on_doc),
+    if (canDelete) ...[
+      null,
+      (MemoAction.delete, zh ? '删除' : 'Delete', CupertinoIcons.trash),
+    ],
+  ], destructive: MemoAction.delete);
+}
+
+Future<FolderAction?> showFolderActions(BuildContext context, Offset point) {
+  final zh = Localizations.localeOf(context).languageCode == 'zh';
+  return _showActions<FolderAction>(context, point, [
+    (FolderAction.rename, zh ? '重命名' : 'Rename', CupertinoIcons.pencil),
+    null,
+    (FolderAction.remove, zh ? '移除文件夹' : 'Remove Folder', CupertinoIcons.trash),
+  ], destructive: FolderAction.remove);
+}
 
 Future<T?> _showActions<T extends Enum>(
   BuildContext context,

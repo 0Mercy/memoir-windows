@@ -97,13 +97,44 @@ class HttpSyncRemote implements SyncRemote {
       (await _request('pair', write: {'id': id, 'box': box}))['owner']
           as String;
 
+  static String generateKey() {
+    final random = Random.secure();
+    return 'm1.${base64UrlEncode(List.generate(32, (_) => random.nextInt(256))).replaceAll("=", "")}';
+  }
+
+  Future<String> register(String code) async {
+    final data = await _request('register', invitation: code);
+    final owner = data['owner'];
+    if (owner is! String || !SyncEnvelope.validId.hasMatch(owner)) {
+      throw _invalid;
+    }
+    return owner;
+  }
+
+  Future<String?> invitation(String owner, {required bool issue}) async {
+    final data = await _request('invites', write: issue ? {} : null);
+    if (data['owner'] != owner) throw _invalid;
+    if (!issue) return data['allowed'] == true ? '' : null;
+    final code = data['code'];
+    if (code is! String || !validInvitation(code)) throw _invalid;
+    return code;
+  }
+
+  static bool validInvitation(String code) =>
+      RegExp(r'^MEMO-[A-F0-9]{8}(-[A-F0-9]{8}){3}$').hasMatch(code);
+
   Future<Map<String, dynamic>> _request(
     String route, {
     Map<String, Object>? write,
+    String? invitation,
   }) async {
     Future<Map<String, dynamic>> send() async {
       final request = await _client.openUrl(
-        write == null ? 'GET' : 'PUT',
+        invitation != null
+            ? 'POST'
+            : write == null
+            ? 'GET'
+            : 'PUT',
         Uri.parse('$endpoint/v1/$route'),
       );
       request.followRedirects = false;
@@ -112,7 +143,12 @@ class HttpSyncRemote implements SyncRemote {
         'Bearer ${_envelope.bearer}',
       );
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      if (write != null) {
+      if (invitation != null) {
+        if (!validInvitation(invitation)) throw const SyncFailure('邀请码格式不正确');
+        request.headers.set('X-Memoir-Invite', invitation);
+        request.contentLength = 0;
+      }
+      if (write != null && route != 'invites') {
         request.headers.contentType = ContentType.json;
         final body = utf8.encode(jsonEncode(write));
         if (route == 'pair') request.contentLength = body.length;
@@ -120,6 +156,9 @@ class HttpSyncRemote implements SyncRemote {
       }
       final response = await request.close();
       if (response.statusCode == 401 || response.statusCode == 403) {
+        if (invitation != null) {
+          throw const SyncFailure('邀请码无效、已使用或已过期。若上次注册中断，请用已保存的恢复密钥连接。');
+        }
         throw const SyncFailure('密钥无效或账号已停用，请检查同步设置');
       }
       if (response.statusCode == 413) throw const SyncFailure('备忘录过大，已保留在本机');

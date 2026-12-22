@@ -222,6 +222,9 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_SETTINGCHANGE:
+      UpdateTheme(hwnd);
+      break;
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
@@ -293,5 +296,18 @@ void Win32Window::UpdateTheme(HWND const window) {
     BOOL enable_dark_mode = light_mode == 0;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
+
+    // Match notesTheme.surface while retaining the native frame and buttons.
+    // DWMWA_CAPTION_COLOR is absent from older SDKs and ignored on Windows 10.
+    constexpr DWORD kCaptionColor = 35;
+    constexpr COLORREF kSystemColor = 0xFFFFFFFF;
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    COLORREF caption = kSystemColor;
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) &&
+        !(contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+      caption = enable_dark_mode ? RGB(32, 32, 34) : RGB(255, 255, 255);
+    }
+    DwmSetWindowAttribute(window, kCaptionColor, &caption, sizeof(caption));
   }
 }

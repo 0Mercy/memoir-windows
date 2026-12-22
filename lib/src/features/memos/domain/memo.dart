@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'memo_image.dart';
 import '../../../core/utils/memo_title.dart';
 import 'sync_meta.dart';
 import 'package:uuid/uuid.dart';
@@ -22,7 +24,20 @@ class Memo {
     this.conflict = false,
     this.folderName,
     this.placement,
+    this.images = const {},
+    this.photo,
+    this.retiring = false,
   });
+
+  final Map<String, MemoImage> images;
+  final MemoImage? photo;
+  // Keep bytes until the server accepts removal of the parent reference.
+  final bool retiring;
+  String get displayContent => readableText(content, images);
+  String get displayTrash => readableText(trashContent ?? '', images);
+  Map<String, Object?> get imageRefs => {
+    if (images.isNotEmpty) 'images': images.map((k, v) => MapEntry(k, v.id)),
+  };
 
   final String id;
   final String title;
@@ -56,6 +71,9 @@ class Memo {
 
   bool sameText(Memo other) =>
       deleted == other.deleted &&
+      photo?.id == other.photo?.id &&
+      images.length == other.images.length &&
+      images.entries.every((e) => other.images[e.key]?.id == e.value.id) &&
       folderName == other.folderName &&
       placement == other.placement &&
       trashContent == other.trashContent &&
@@ -71,9 +89,18 @@ class Memo {
     SyncMeta? syncMeta,
     bool? deleted,
     bool? conflict,
+    bool? retiring,
+    Map<String, MemoImage>? images,
   }) => Memo(
     id: id ?? this.id,
-    title: title ?? (content == null ? this.title : deriveMemoTitle(content)),
+    images: images ?? this.images,
+    photo: photo,
+    retiring: retiring ?? this.retiring,
+    title:
+        title ??
+        (content == null
+            ? this.title
+            : deriveMemoTitle(readableText(content, images ?? this.images))),
     content: content ?? this.content,
     updatedAt: updatedAt ?? this.updatedAt,
     syncMeta: syncMeta ?? this.syncMeta,
@@ -84,23 +111,29 @@ class Memo {
     placement: placement,
   );
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson({bool external = false}) => {
     'id': id,
     'content': content,
     'updatedAt': updatedAt,
     'deleted': deleted,
     ...organizationJson,
+    ...imageRefs,
+    if (retiring) 'retiring': true,
+    if (photo != null && (external || photo!.bytes == null)) 'localImage': true,
+    if (photo?.bytes != null && !external) 'photo': base64Encode(photo!.bytes!),
     if (trashContent != null) 'trash': trashContent,
     'conflict': conflict,
     'syncMeta': syncMeta.toJson(),
   };
 
-  factory Memo.fromJson(Map<String, dynamic> data) {
+  factory Memo.fromJson(Map<String, dynamic> data, {MemoImage? localImage}) {
     final content = data['content'] as String;
     final updated = data['updatedAt'] as String;
     final id = data['id'] as String;
     final deleted = data['deleted'] as bool? ?? false;
     final trash = data['trash'] as String?;
+    final images = MemoImage.references(data['images'], trash ?? content);
+    final photo = localImage ?? MemoImage.decode(id, data['photo']);
     final folder = data['folderName'] as String?;
     final raw = data['placement'] as Map<String, dynamic>?;
     final Placement? placement = raw == null
@@ -110,6 +143,16 @@ class Memo {
             folderId: raw['folderId'] as String,
             pinned: raw['pinned'] as bool,
           );
+    if (photo != null &&
+            (!deleted ||
+                trash != null ||
+                folder != null ||
+                placement != null ||
+                images.isNotEmpty) ||
+        images.isNotEmpty &&
+            (folder != null || placement != null || deleted && trash == null)) {
+      throw const FormatException('图片记录无效');
+    }
     if ((folder != null || placement != null) && (!deleted || trash != null) ||
         folder != null && (folder.trim().isEmpty || placement != null) ||
         placement != null &&
@@ -124,7 +167,9 @@ class Memo {
     }
     return Memo(
       id: id,
-      title: deleted ? '' : deriveMemoTitle(content),
+      title: deleted ? '' : deriveMemoTitle(readableText(content, images)),
+      images: images,
+      photo: photo,
       content: content,
       updatedAt: updated,
       deleted: deleted,

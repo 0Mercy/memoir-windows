@@ -82,6 +82,59 @@ class VaultService {
     }
   }
 
+  FaceVault? get _face =>
+      _platform is FaceVault ? _platform as FaceVault : null;
+  Future<FaceStatus> faceStatus() async {
+    try {
+      return await _face?.faceStatus() ?? FaceStatus.unsupported;
+    } catch (_) {
+      return FaceStatus.unavailable;
+    }
+  }
+
+  static const _faceError = VaultException('面容 ID 验证未完成，请重试或使用主密码。');
+
+  Future<void> setFaceID(bool enabled) => _run((generation) async {
+    if (!unlocked || !passwordRequired || _face == null) throw _locked;
+    final bytes = enabled ? _key!.copyForFaceID() : null;
+    try {
+      await _face!.setFaceKey(bytes);
+      if (enabled && generation != _generation) await _face!.setFaceKey(null);
+      _check(generation);
+    } catch (_) {
+      throw _faceError;
+    } finally {
+      bytes?.fillRange(0, bytes.length, 0);
+    }
+  });
+
+  Future<void> unlockFaceID() => _run((generation) async {
+    if (unlocked || _face == null) throw _faceError;
+    final data = await _storage.read() ?? (throw _missing);
+    _check(generation);
+    if (VaultCipher.isDevice(data)) throw _faceError;
+    final Uint8List bytes;
+    try {
+      bytes = await _face!.faceKey();
+    } catch (_) {
+      throw _faceError;
+    }
+    _check(generation);
+    // The channel owns its read-only buffer. fromFaceKey copies it into a
+    // destroyable session key, cleared on lock or if authentication fails.
+    VaultKey? key;
+    try {
+      key = _cipher.fromFaceKey(data, bytes);
+      final records = await key.open(data);
+      _check(generation);
+      _publish(key, data, records);
+    } catch (_) {
+      key?.destroy();
+      _check(generation);
+      throw const VaultException('已通过面容 ID，但无法打开密码库。请先使用主密码解锁。');
+    }
+  });
+
   Future<void> unlock(String password) => _unlock(password);
   Future<void> openDevice() => _unlock(null);
 
@@ -184,6 +237,8 @@ class VaultService {
         if (previous == next) throw const VaultException('新主密码与原主密码相同。');
         final check = await _cipher.unwrap(data, previous);
         check.destroy();
+        _check(generation);
+        await _face?.setFaceKey(null);
         await _initialize(generation, next, _entries);
       });
 

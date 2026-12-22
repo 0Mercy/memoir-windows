@@ -2,6 +2,7 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:secure_memo_app/src/app/app_config.dart';
@@ -21,8 +22,11 @@ import 'package:secure_memo_app/src/features/vault/infrastructure/vault_storage.
 import 'package:secure_memo_app/src/features/vault/infrastructure/vault_platform.dart';
 import 'src/app/notes_theme.dart';
 import 'src/app/startup_page.dart';
-import 'src/features/updates/application/windows_updater.dart';
+import 'src/features/updates/application/desktop_updater.dart';
+import 'src/features/updates/domain/desktop_release.dart';
 import 'src/features/updates/infrastructure/github_releases.dart';
+
+const _menuLocales = [Locale('en'), Locale('zh')];
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -56,8 +60,10 @@ Future<MemoirApp> _createApp() async {
   );
 
   return MemoirApp(
-    updater: Platform.isWindows && Abi.current() == Abi.windowsX64
-        ? WindowsUpdater(GitHubReleases())
+    updater: Platform.isMacOS
+        ? DesktopUpdater(GitHubReleases(UpdatePlatform.macOS))
+        : Platform.isWindows && Abi.current() == Abi.windowsX64
+        ? DesktopUpdater(GitHubReleases())
         : null,
     vault: Platform.isMacOS || Platform.isIOS || Platform.isWindows
         ? VaultService(
@@ -94,6 +100,8 @@ class _MemoirBootstrapState extends State<MemoirBootstrap> {
     builder: (context, snapshot) {
       if (snapshot.hasData) return snapshot.requireData;
       return MaterialApp(
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        supportedLocales: _menuLocales,
         debugShowCheckedModeBanner: false,
         theme: notesTheme(Brightness.light),
         darkTheme: notesTheme(Brightness.dark),
@@ -122,7 +130,7 @@ class MemoirApp extends StatelessWidget {
     required this.bootstrapService,
   });
 
-  final WindowsUpdater? updater;
+  final DesktopUpdater? updater;
   final VaultService? vault;
   final AppConfig appConfig;
   final AppConfigStore configStore;
@@ -134,6 +142,8 @@ class MemoirApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: _menuLocales,
       debugShowCheckedModeBanner: false,
       title: 'Memoir',
       theme: notesTheme(Brightness.light),

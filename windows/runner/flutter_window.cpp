@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "note_images.h"
 
 #include <shlobj.h>
 #include <flutter/method_channel.h>
@@ -63,6 +64,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterNoteImages(GetHandle(), flutter_controller_->engine()->messenger());
   flutter::MethodChannel<> updates(flutter_controller_->engine()->messenger(),
       "memoir/windows_updates", &flutter::StandardMethodCodec::GetInstance());
   updates.SetMethodCallHandler([this](const flutter::MethodCall<>& call,

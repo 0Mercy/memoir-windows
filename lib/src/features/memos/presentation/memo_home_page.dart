@@ -263,7 +263,9 @@ class MemoHomePageState extends State<MemoHomePage> {
       _initialized = true;
       if (desktop) _activeId = widget.initialId;
     }
-    final bg = colors.brightness == Brightness.dark
+    final bg = Theme.of(context).platform == TargetPlatform.windows
+        ? colors.surface
+        : colors.brightness == Brightness.dark
         ? const Color(0xff19191b)
         : Colors.white;
     final counts = <String, int>{'*': widget.memos.length};
@@ -272,6 +274,13 @@ class MemoHomePageState extends State<MemoHomePage> {
     }
     final sidebar = MemoSidebar(
       glass: glass,
+      onHide: () {
+        if (wide) {
+          setState(() => _collapsed = true);
+        } else {
+          _shell.currentState?.closeDrawer();
+        }
+      },
       folders: widget.folders,
       counts: counts,
       selected: _folder,
@@ -301,7 +310,7 @@ class MemoHomePageState extends State<MemoHomePage> {
       if (memo.id != _activeId &&
           query.isNotEmpty &&
           !memo.title.toLowerCase().contains(query) &&
-          !memo.content.toLowerCase().contains(query)) {
+          !memo.displayContent.toLowerCase().contains(query)) {
         continue;
       }
       if (_pinned(memo)) {
@@ -416,21 +425,22 @@ class MemoHomePageState extends State<MemoHomePage> {
         children: [
           Row(
             children: [
-              IconButton(
-                tooltip: wide ? '隐藏边栏' : '显示边栏',
-                onPressed: () {
-                  if (canDock) {
-                    setState(() => _collapsed = !_collapsed);
-                  } else {
-                    _shell.currentState?.openDrawer();
-                  }
-                },
-                icon: Icon(
-                  CupertinoIcons.sidebar_left,
-                  size: split ? 18 : 22,
-                  color: toolColor,
+              if (!wide)
+                IconButton(
+                  tooltip: '显示边栏',
+                  onPressed: () {
+                    if (canDock) {
+                      setState(() => _collapsed = false);
+                    } else {
+                      _shell.currentState?.openDrawer();
+                    }
+                  },
+                  icon: Icon(
+                    CupertinoIcons.sidebar_left,
+                    size: split ? 18 : 22,
+                    color: toolColor,
+                  ),
                 ),
-              ),
               Expanded(
                 child: IgnorePointer(
                   ignoring: mac && split,
@@ -647,7 +657,7 @@ class MemoHomePageState extends State<MemoHomePage> {
                     case MemoAction.delete:
                       await remove();
                     case MemoAction.copy:
-                      await copyMemo(context, memo.content);
+                      await copyMemo(context, memo.displayContent);
                     case MemoAction.pin:
                       widget.pin(memo, !_pinned(memo));
                     case MemoAction.move:
@@ -1007,7 +1017,7 @@ class _MemoRow extends StatelessWidget {
         : showTime
         ? memoTime(date)
         : '${date.month}月${date.day}日';
-    final preview = memoPreview(memo.content);
+    final preview = memoPreview(memo.displayContent);
     final inset = compact ? 8.0 : 12.0;
     return Material(
       color: selected

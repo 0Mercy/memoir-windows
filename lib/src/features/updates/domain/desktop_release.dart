@@ -5,13 +5,28 @@ class UpdateFailure implements Exception {
   final String message;
 }
 
-class WindowsRelease {
-  const WindowsRelease._(this.version, this.size, this.digest);
+enum UpdatePlatform {
+  windows('Windows x64'),
+  macOS('macOS');
+
+  const UpdatePlatform(this.label);
+  final String label;
+
+  String filename(String version) => switch (this) {
+    windows => 'Memoir-Setup-$version-x64.exe',
+    macOS => 'Memoir-$version-macOS-universal.dmg',
+  };
+}
+
+class DesktopRelease {
+  const DesktopRelease._(this.platform, this.version, this.size, this.digest);
+
+  final UpdatePlatform platform;
 
   final String version;
   final int size;
   final String digest;
-  String get filename => 'Memoir-Setup-$version-x64.exe';
+  String get filename => platform.filename(version);
   Uri get url => Uri.https(
     'github.com',
     '/$repository/releases/download/v$version/$filename',
@@ -26,8 +41,38 @@ class WindowsRelease {
     return value.split('.').map(int.parse).toList();
   }
 
-  // Only the exact installer for a newer, stable x64 release is eligible.
-  static WindowsRelease? newerThan(String installed, Object? json) {
+  // A newer Windows-only tag must not hide an available Mac update.
+  static DesktopRelease? latestMac(String installed, Object? response) {
+    if (response is! List) throw const UpdateFailure('无法读取 Mac 版本列表。');
+    DesktopRelease? newest;
+    for (final item in response) {
+      if (item is! Map ||
+          item['draft'] != false ||
+          item['prerelease'] != false) {
+        continue;
+      }
+      final tag = item['tag_name'];
+      final assets = item['assets'];
+      if (tag is! String || !tag.startsWith('v') || assets is! List) continue;
+      final expected = UpdatePlatform.macOS.filename(tag.substring(1));
+      if (!assets.whereType<Map>().any((asset) => asset['name'] == expected)) {
+        continue;
+      }
+      final candidate = newerThan(
+        newest?.version ?? installed,
+        item,
+        UpdatePlatform.macOS,
+      );
+      if (candidate != null) newest = candidate;
+    }
+    return newest;
+  }
+
+  static DesktopRelease? newerThan(
+    String installed,
+    Object? json, [
+    UpdatePlatform platform = UpdatePlatform.windows,
+  ]) {
     const invalid = UpdateFailure('发布信息不完整或无法核验，请稍后再检查。');
     if (json is! Map || json['draft'] != false || json['prerelease'] != false) {
       throw invalid;
@@ -44,7 +89,7 @@ class WindowsRelease {
     final assets = json['assets'];
     if (assets is! List) throw invalid;
     final matches = assets.whereType<Map>().where(
-      (a) => a['name'] == 'Memoir-Setup-$version-x64.exe',
+      (a) => a['name'] == platform.filename(version),
     );
     if (matches.length != 1) throw invalid;
     final asset = matches.single;
@@ -58,7 +103,12 @@ class WindowsRelease {
         !RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest)) {
       throw invalid;
     }
-    final release = WindowsRelease._(version, size, digest.substring(7));
+    final release = DesktopRelease._(
+      platform,
+      version,
+      size,
+      digest.substring(7),
+    );
     if (asset['browser_download_url'] != release.url.toString()) throw invalid;
     return release;
   }

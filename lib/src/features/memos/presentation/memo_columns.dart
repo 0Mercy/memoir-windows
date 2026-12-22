@@ -1,7 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart'
-    show DragStartBehavior, PointerDeviceKind, kPrimaryMouseButton;
+    show
+        DragStartBehavior,
+        PointerDeviceKind,
+        PointerEnterEvent,
+        PointerExitEvent,
+        kPrimaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -174,9 +179,28 @@ class _Splitter extends StatefulWidget {
 }
 
 class _SplitterState extends State<_Splitter> {
-  bool _hover = false;
   bool _dragging = false;
   double _offset = 0;
+  Timer? _hoverTimer;
+  bool _hover = false;
+
+  void _enter(PointerEnterEvent event) {
+    _hoverTimer?.cancel();
+    _hoverTimer = Timer(const Duration(milliseconds: 200), () {
+      setState(() => _hover = true);
+    });
+  }
+
+  void _exit(PointerExitEvent event) {
+    _hoverTimer?.cancel();
+    if (_hover) setState(() => _hover = false);
+  }
+
+  @override
+  void dispose() {
+    _hoverTimer?.cancel();
+    super.dispose();
+  }
 
   void _end() {
     if (!_dragging) return;
@@ -195,8 +219,8 @@ class _SplitterState extends State<_Splitter> {
       bottom: 0,
       child: MouseRegion(
         cursor: SystemMouseCursors.resizeLeftRight,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
+        onEnter: _enter,
+        onExit: _exit,
         child: Semantics(
           label: widget.label,
           child: GestureDetector(

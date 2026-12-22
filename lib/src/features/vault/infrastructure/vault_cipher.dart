@@ -51,6 +51,18 @@ class VaultCipher {
   static SecretBox _box(Uint8List data) =>
       SecretBox.fromConcatenation(data, nonceLength: 12, macLength: 16);
 
+  VaultKey fromFaceKey(Uint8List data, Uint8List key) {
+    if (key.length != 32 ||
+        data.length <= _headerLength + 28 ||
+        !listEquals(data.take(8).toList(), _magic)) {
+      throw _unreadable;
+    }
+    return VaultKey._(
+      SecretKeyData(Uint8List.fromList(key), overwriteWhenDestroyed: true),
+      data.sublist(0, _headerLength),
+    );
+  }
+
   Future<VaultKey> newKey(String password) => _create(password: password);
 
   Future<VaultKey> newDeviceKey(Uint8List device) => _create(device: device);
@@ -131,6 +143,8 @@ class VaultKey {
   VaultKey._(this._key, this._header);
   final SecretKeyData _key;
   final Uint8List _header;
+
+  Uint8List copyForFaceID() => Uint8List.fromList(_key.bytes);
 
   void destroy() => _key.destroy();
 

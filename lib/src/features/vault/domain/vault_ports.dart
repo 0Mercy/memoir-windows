@@ -28,3 +28,11 @@ abstract interface class VaultPlatform {
   Future<void> copyField(String value);
   Future<void> protectWindow(bool active);
 }
+
+enum FaceStatus { unsupported, unavailable, available, enabled }
+
+abstract interface class FaceVault {
+  Future<FaceStatus> faceStatus();
+  Future<void> setFaceKey(Uint8List? key);
+  Future<Uint8List> faceKey();
+}

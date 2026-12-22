@@ -80,7 +80,7 @@ class RecentlyDeletedPage extends StatelessWidget {
                           );
                         }
                         final memo = items[index - 1];
-                        final text = memo.trashContent!;
+                        final text = memo.displayTrash;
                         final preview = memoPreview(text);
                         final days =
                             (memo.expiresAt.difference(now).inMilliseconds /

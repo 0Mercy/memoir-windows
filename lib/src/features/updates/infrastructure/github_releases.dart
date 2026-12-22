@@ -6,12 +6,17 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../domain/windows_release.dart';
+import '../domain/desktop_release.dart';
 
 class GitHubReleases {
-  static final _latest = Uri.https(
+  GitHubReleases([this.platform = UpdatePlatform.windows]);
+  final UpdatePlatform platform;
+
+  late final _latest = Uri.https(
     'api.github.com',
-    '/repos/$repository/releases/latest',
+    platform == UpdatePlatform.macOS
+        ? '/repos/$repository/releases'
+        : '/repos/$repository/releases/latest',
   );
   static const _timeout = Duration(seconds: 12);
   static const _invalid = UpdateFailure('安装包校验失败，已停止更新。');
@@ -19,7 +24,7 @@ class GitHubReleases {
 
   // Never use the memo transport, its credentials or cookies.
   HttpClient _client() => HttpClient()
-    ..userAgent = 'Memoir-Windows'
+    ..userAgent = 'Memoir-${platform.name}'
     ..connectionTimeout = _timeout
     ..autoUncompress = false;
 
@@ -84,7 +89,7 @@ class GitHubReleases {
 
   void cancel() => _download?.close(force: true);
 
-  Stream<List<int>> bytesFor(WindowsRelease release) async* {
+  Stream<List<int>> bytesFor(DesktopRelease release) async* {
     final client = _download = _client();
     final deadline = Timer(
       const Duration(minutes: 5),
@@ -128,7 +133,7 @@ class GitHubReleases {
         await for (final file in entry.list(followLinks: false)) {
           if (file is File &&
               RegExp(
-                r'^Memoir-Setup-\d+\.\d+\.\d+-x64\.exe$',
+                r'^Memoir-(?:Setup-\d+\.\d+\.\d+-x64\.exe|\d+\.\d+\.\d+-macOS-universal\.dmg)$',
               ).hasMatch(file.uri.pathSegments.last)) {
             await file.delete();
           }
@@ -141,7 +146,7 @@ class GitHubReleases {
   }
 
   Future<void> download(
-    WindowsRelease release, {
+    DesktopRelease release, {
     required bool Function() cancelled,
     required void Function(double) onProgress,
     required Future<void> Function(File) launch,

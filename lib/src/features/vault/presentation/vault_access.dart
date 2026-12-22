@@ -57,6 +57,7 @@ class _VaultAccessState extends State<VaultAccess> {
   bool _busy = false;
   String? _error;
   bool _requirePassword = false;
+  bool _faceEnabled = false;
   bool get _needsCurrent => switch (_mode) {
     _Mode.unlock ||
     _Mode.disable ||
@@ -90,6 +91,9 @@ class _VaultAccessState extends State<VaultAccess> {
   Future<void> _load() async {
     try {
       final mode = await widget.service.accessMode();
+      _faceEnabled =
+          mode == VaultAccessMode.password &&
+          await widget.service.faceStatus() == FaceStatus.enabled;
       if (!mounted) return;
       if (mode == VaultAccessMode.device && widget.autoOpen) {
         await _run(() async {
@@ -243,7 +247,7 @@ class _VaultAccessState extends State<VaultAccess> {
     final exporting = mode == _Mode.export;
     final setup = mode == _Mode.create;
     final restore = mode == _Mode.restore;
-    return Scaffold(
+    final page = Scaffold(
       appBar: AppBar(
         leading: IconButton(
           tooltip: widget._requested == null && !restore ? '返回备忘录' : '返回',
@@ -340,6 +344,18 @@ class _VaultAccessState extends State<VaultAccess> {
                         ],
                       ],
                     ),
+                  if (mode == _Mode.unlock && _faceEnabled)
+                    OutlinedButton.icon(
+                      icon: const Icon(CupertinoIcons.viewfinder),
+                      label: const Text('使用面容 ID 解锁'),
+                      onPressed: _busy
+                          ? null
+                          : () => _run(() async {
+                              _password.clear();
+                              await widget.service.unlockFaceID();
+                              if (mounted) widget.onUnlocked!();
+                            }),
+                    ),
                   if (_error != null)
                     VaultCaption(_error!, error: true, center: true),
                   const SizedBox(height: 18),
@@ -383,6 +399,7 @@ class _VaultAccessState extends State<VaultAccess> {
         ),
       ),
     );
+    return PopScope(canPop: !_busy, child: page);
   }
 }
 
@@ -395,6 +412,30 @@ class VaultSettings extends StatefulWidget {
 
 class _VaultSettingsState extends State<VaultSettings> {
   bool _busy = false;
+  FaceStatus _face = FaceStatus.unsupported;
+  @override
+  void initState() {
+    super.initState();
+    _loadFace();
+  }
+
+  Future<void> _loadFace() async {
+    final status = await widget.service.faceStatus();
+    if (mounted) setState(() => _face = status);
+  }
+
+  Future<void> _toggleFace(bool value) async {
+    setState(() => _busy = true);
+    try {
+      await widget.service.setFaceID(value);
+      await _loadFace();
+    } catch (e) {
+      if (mounted) vaultMessage(context, safeVaultError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _action(_Mode? mode) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -422,6 +463,7 @@ class _VaultSettingsState extends State<VaultSettings> {
           VaultPrivacy.of(context).refresh();
         }
         vaultMessage(context, result);
+        await _loadFace();
       }
     } catch (e) {
       if (mounted) vaultMessage(context, safeVaultError(e));
@@ -443,7 +485,7 @@ class _VaultSettingsState extends State<VaultSettings> {
       enabled: !_busy,
       onTap: () => _action(mode),
     );
-    return Scaffold(
+    final page = Scaffold(
       appBar: AppBar(title: const Text('密码库设置'), actions: const [LockButton()]),
       body: SafeArea(
         child: Align(
@@ -478,6 +520,26 @@ class _VaultSettingsState extends State<VaultSettings> {
                             ? null
                             : (v) => _action(v ? _Mode.enable : _Mode.disable),
                       ),
+                      if (_face != FaceStatus.unsupported)
+                        SwitchListTile.adaptive(
+                          title: const Text('使用面容 ID 解锁'),
+                          subtitle: Text(
+                            !widget.service.passwordRequired
+                                ? '请先开启主密码，以便面容 ID 不可用时解锁。'
+                                : _face == FaceStatus.unavailable
+                                ? '请先在系统设置中启用面容 ID。'
+                                : '仅限这台 iPhone。更改主密码或重新录入面容后需重新开启。',
+                          ),
+                          value:
+                              widget.service.passwordRequired &&
+                              _face == FaceStatus.enabled,
+                          onChanged:
+                              _busy ||
+                                  !widget.service.passwordRequired ||
+                                  _face == FaceStatus.unavailable
+                              ? null
+                              : _toggleFace,
+                        ),
                       if (widget.service.passwordRequired)
                         option(
                           '更改主密码',
@@ -501,5 +563,6 @@ class _VaultSettingsState extends State<VaultSettings> {
         ),
       ),
     );
+    return PopScope(canPop: !_busy, child: page);
   }
 }

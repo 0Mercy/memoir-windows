@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import '../domain/memo_image.dart';
 
 import '../../../core/security/memo_cipher.dart';
 import '../domain/memo_repository.dart';
@@ -24,8 +26,38 @@ class LocalMemoRepository extends MemoRepository {
       await lock.lock(FileLock.blockingExclusive);
       final exists = await file.exists();
       final library = exists ? await _read(file) : await _migrate();
+      final before = write
+          ? {
+              for (final r in library.records.values)
+                if (r.photo != null) r.id,
+            }
+          : const <String>{};
       final result = action(library);
-      if (write || !exists) await _persist(library);
+      if (write || !exists) {
+        // Commit immutable media first. An interrupted write cannot leave a
+        // committed note pointing to a partially written image.
+        for (final record in library.records.values) {
+          final image = record.photo;
+          if (image == null) continue;
+          if (image.bytes != null) {
+            await _writeImage(image);
+          } else if (!before.contains(image.id)) {
+            // An undo can revive a lazy reference after its file was removed.
+            // Never commit a new index entry without verifying the payload.
+            await _writeImage(MemoImage.data(image.id, await image.read()));
+          }
+        }
+        await _persist(library);
+        for (final id in before) {
+          if (library.records[id]?.photo != null) continue;
+          final previous = _imageFile(id);
+          try {
+            if (await previous.exists()) await previous.delete();
+          } on FileSystemException {
+            /* A failed cleanup cannot undo the committed snapshot. */
+          }
+        }
+      }
       final old = legacy;
       if (old != null && !old.migrated) await old.markMigrated();
       return result;
@@ -36,7 +68,47 @@ class LocalMemoRepository extends MemoRepository {
 
   Future<MemoLibrary> _read(File source) async {
     final json = await cipher.decrypt(await source.readAsString(), format: 2);
-    return MemoLibrary.fromJson(jsonDecode(json) as Map<String, dynamic>);
+    return MemoLibrary.fromJson(
+      jsonDecode(json) as Map<String, dynamic>,
+      loadImage: _readImage,
+    );
+  }
+
+  File _imageFile(String id) {
+    if (!MemoImage.validId.hasMatch(id)) throw const FormatException();
+    return File('${file.path}.images/$id.enc');
+  }
+
+  Future<Uint8List> _readImage(String id) async {
+    final clear = await cipher.decrypt(
+      await _imageFile(id).readAsString(),
+      format: 3,
+    );
+    if (!clear.startsWith('$id:')) throw const MemoStorageException('图片验证失败');
+    final bytes = base64Decode(clear.substring(id.length + 1));
+    if (!MemoImage.supported(bytes)) throw const MemoStorageException('图片格式错误');
+    return bytes;
+  }
+
+  Future<void> _writeImage(MemoImage image) async {
+    final dest = _imageFile(image.id);
+    final clear = '${image.id}:${base64Encode(image.bytes!)}';
+    if (await dest.exists()) {
+      if (await cipher.decrypt(await dest.readAsString(), format: 3) != clear) {
+        throw const MemoStorageException('图片内容不一致，已保留原件');
+      }
+      return;
+    }
+    await dest.parent.create(recursive: true);
+    final tmp = File('${dest.path}.next');
+    await tmp.writeAsString(
+      await cipher.encrypt(clear, format: 3),
+      flush: true,
+    );
+    if (await cipher.decrypt(await tmp.readAsString(), format: 3) != clear) {
+      throw const MemoStorageException('图片写入验证失败');
+    }
+    await tmp.rename(dest.path);
   }
 
   Future<MemoLibrary> _migrate() async {
@@ -59,7 +131,7 @@ class LocalMemoRepository extends MemoRepository {
 
   Future<void> _persist(MemoLibrary state) async {
     final temp = File('${file.path}.next');
-    final json = jsonEncode(state.toJson());
+    final json = jsonEncode(state.toJson(external: true));
     final encrypted = await cipher.encrypt(json, format: 2);
     await temp.writeAsString(encrypted, flush: true);
     final verified = await cipher.decrypt(await temp.readAsString(), format: 2);

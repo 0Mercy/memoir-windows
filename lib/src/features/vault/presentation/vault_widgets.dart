@@ -19,9 +19,18 @@ void vaultMessage(BuildContext context, String message) {
     );
 }
 
-Future<T?> vaultRoute<T>(BuildContext context, Widget page) {
+Future<T?> vaultRoute<T>(
+  BuildContext context,
+  Widget page, {
+  bool swipeBack = false,
+}) {
   VaultPrivacy.of(context).reveal(null);
   FocusScope.of(context).unfocus();
+  if (swipeBack && Theme.of(context).platform == TargetPlatform.iOS) {
+    return Navigator.of(context).push<T>(
+      CupertinoPageRoute<T>(allowSnapshotting: false, builder: (_) => page),
+    );
+  }
   return Navigator.of(context).push<T>(
     PageRouteBuilder<T>(
       pageBuilder: (_, _, _) => page,

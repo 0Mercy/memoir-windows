@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'memo_image.dart';
 import 'dart:async';
 import 'memo.dart';
 import 'sync_meta.dart';
@@ -45,14 +47,44 @@ class MemoLibrary {
   void purgeExpired(DateTime now, String device) {
     for (final memo in records.values.where((m) => m.expired(now)).toList()) {
       records[memo.id] = tombstone(memo.id, device, memo);
+      removeUnused(memo.images.values.map((image) => image.id), device);
     }
   }
 
+  Memo resolve(Memo note) => note.images.isEmpty
+      ? note
+      : note.copyWith(
+          images: note.images.map(
+            (marker, ref) => MapEntry(marker, records[ref.id]?.photo ?? ref),
+          ),
+        );
+
+  void removeUnused(Iterable<String> candidates, String device) {
+    final unused = candidates.toSet();
+    if (unused.isEmpty) return;
+    for (final note in records.values) {
+      unused.removeAll(note.images.values.map((image) => image.id));
+    }
+    for (final id in unused) {
+      final record = records[id];
+      if (record == null || record.photo == null) continue;
+      final deletion = tombstone(id, device, record);
+      records[id] = owner == null
+          ? deletion
+          : record.copyWith(retiring: true, syncMeta: deletion.syncMeta);
+    }
+  }
+
+  bool referencesImage(String id) => records.values.any(
+    (note) => note.images.values.any((image) => image.id == id),
+  );
+
   List<Memo> get visible =>
-      records.values.where((m) => !m.deleted).toList()..sort((a, b) {
-        final order = b.updatedAt.compareTo(a.updatedAt);
-        return order == 0 ? a.id.compareTo(b.id) : order;
-      });
+      records.values.where((m) => !m.deleted).map(resolve).toList()
+        ..sort((a, b) {
+          final order = b.updatedAt.compareTo(a.updatedAt);
+          return order == 0 ? a.id.compareTo(b.id) : order;
+        });
 
   MemoLibrary copy() => MemoLibrary(
     records: Map.of(records),
@@ -66,7 +98,7 @@ class MemoLibrary {
     shareClipboard: shareClipboard,
   );
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson({bool external = false}) => {
     'format': 2,
     'owner': owner,
     'keyId': keyId,
@@ -76,10 +108,15 @@ class MemoLibrary {
     'lastSync': lastSync,
     'initialized': initialized,
     if (shareClipboard) 'shareClipboard': true,
-    'records': records.values.map((memo) => memo.toJson()).toList(),
+    'records': records.values
+        .map((memo) => memo.toJson(external: external))
+        .toList(),
   };
 
-  factory MemoLibrary.fromJson(Map<String, dynamic> data) {
+  factory MemoLibrary.fromJson(
+    Map<String, dynamic> data, {
+    Future<Uint8List> Function(String)? loadImage,
+  }) {
     if (data['format'] != 2) throw const FormatException('不支持的本地存储版本');
     final library = MemoLibrary(
       owner: data['owner'] as String?,
@@ -100,11 +137,22 @@ class MemoLibrary {
       throw const FormatException('同步配置无效');
     }
     for (final value in data['records'] as List) {
-      final memo = Memo.fromJson(value as Map<String, dynamic>);
+      final row = value as Map<String, dynamic>;
+      final id = row['id'] as String;
+      final local = row['localImage'] == true;
+      if (local && (loadImage == null || !MemoImage.validId.hasMatch(id))) {
+        throw const FormatException('图片索引无效');
+      }
+      final memo = Memo.fromJson(
+        row,
+        localImage: local ? MemoImage.stored(id, () => loadImage!(id)) : null,
+      );
       if (library.records.containsKey(memo.id)) {
         throw const FormatException('重复的备忘录');
       }
-      library.records[memo.id] = memo;
+      library.records[memo.id] = row['retiring'] == true && memo.photo != null
+          ? memo.copyWith(retiring: true)
+          : memo;
     }
     return library;
   }
@@ -115,6 +163,7 @@ Memo tombstone(String id, String device, [Memo? previous]) => Memo(
   title: '',
   content: '',
   deleted: true,
+  images: previous != null && !previous.deleted ? previous.images : const {},
   trashContent: previous != null && !previous.deleted ? previous.content : null,
   conflict: previous?.conflict ?? false,
   updatedAt: DateTime.now().toUtc().toIso8601String(),
@@ -180,14 +229,14 @@ abstract class MemoRepository {
         .where(
           (m) =>
               m.title.toLowerCase().contains(keyword) ||
-              m.content.toLowerCase().contains(keyword),
+              m.displayContent.toLowerCase().contains(keyword),
         )
         .toList();
   }
 
   Future<Memo?> getMemoById(String id) => _run((state) {
     final memo = state.records[id];
-    return memo?.deleted == true ? null : memo;
+    return memo == null || memo.deleted ? null : state.resolve(memo);
   }, false);
   Future<void> saveMemo(Memo memo) => update((state) {
     state.records[memo.id] = memo;
@@ -202,7 +251,11 @@ abstract class MemoRepository {
   Future<List<String>> listPendingDeletedMemoIds() => _run(
     (state) => [
       for (final m in state.records.values)
-        if (m.deleted && !m.isOrganization && m.syncMeta.pendingSync) m.id,
+        if (m.deleted &&
+            m.photo == null &&
+            !m.isOrganization &&
+            m.syncMeta.pendingSync)
+          m.id,
     ],
     false,
   );

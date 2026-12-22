@@ -46,6 +46,9 @@ class SyncEnvelope {
         'content': memo.content,
         'deleted': memo.deleted,
         ...memo.organizationJson,
+        ...memo.imageRefs,
+        if (memo.photo case final image?)
+          'photo': base64Encode(await image.read()),
         if (memo.trashContent != null) 'trash': memo.trashContent,
         'conflict': memo.conflict,
         'updatedAt': memo.updatedAt,

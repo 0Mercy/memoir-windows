@@ -33,6 +33,24 @@ class SyncEngine {
   static const _busy = SyncFailure('正在同步，请稍后再试');
   static const _wrongAccount = SyncFailure('此资料库已绑定其他账号，请使用原同步密钥');
 
+  static const defaultServer = '';
+  static String newRecoveryKey() => HttpSyncRemote.generateKey();
+  static bool validCode(String code) => HttpSyncRemote.validInvitation(code);
+
+  Future<String?> invitation({required bool issue}) async {
+    final link = await _repository.readSyncLink();
+    if (link == null || _configuring) return null;
+    final remote = await HttpSyncRemote.connect(link.endpoint, link.syncKey);
+    try {
+      if (remote.keyId != link.keyId) throw _wrongAccount;
+      return await remote.invitation(link.owner, issue: issue);
+    } finally {
+      remote.close();
+    }
+  }
+
+  static bool validPairCode(String code) => DevicePairing.parse(code) != null;
+
   Future<String> issuePair() async {
     final link = await _repository.readSyncLink();
     if (link == null || _configuring) throw DevicePairing.failed;
@@ -60,6 +78,7 @@ class SyncEngine {
     String endpoint,
     String key, {
     String? expectedOwner,
+    String? invitation,
   }) async {
     if (_configuring || _active != null) throw _busy;
     _configuring = true;
@@ -67,8 +86,19 @@ class SyncEngine {
     try {
       remote = await _factory(endpoint, key.trim());
       final keyId = remote.keyId;
-      final previousKey = (await _repository.read()).keyId;
+      final current = await _repository.read();
+      if (invitation != null &&
+          (current.owner != null ||
+              current.keyId != null ||
+              current.connected)) {
+        throw _wrongAccount;
+      }
+      final previousKey = current.keyId;
       if (previousKey != null && previousKey != keyId) throw _wrongAccount;
+      if (invitation != null) {
+        if (remote is! HttpSyncRemote) throw _wrongAccount;
+        expectedOwner = await remote.register(invitation);
+      }
       final owner = await remote.authenticate();
       if (expectedOwner != null && owner != expectedOwner) throw _wrongAccount;
       if (owner.isEmpty) throw const SyncFailure('服务器未返回有效账号');
@@ -173,9 +203,27 @@ class SyncEngine {
         RecordFailure? skipped;
         final accepted = <Memo>[];
         try {
-          for (final memo in current.records.values.where(
+          final pending = current.records.values.where(
             (m) => m.syncMeta.pendingSync,
-          )) {
+          );
+          // Send bytes before references, and remove bytes last.
+          for (final memo in [
+            ...pending.where((m) => m.photo != null && !m.retiring),
+            ...pending.where(
+              (m) => m.photo == null && !m.id.startsWith('img_'),
+            ),
+            ...pending.where((m) => m.photo == null && m.id.startsWith('img_')),
+            for (final m in pending.where((m) => m.retiring))
+              if (!current.referencesImage(m.id))
+                tombstone(m.id, _deviceId, m)
+              else
+                m.copyWith(retiring: false),
+          ]) {
+            if (memo.id.startsWith('img_') &&
+                memo.photo == null &&
+                (retry || skipped != null)) {
+              continue;
+            }
             try {
               if (!await remote.put(owner, memo)) {
                 retry = true;
@@ -199,11 +247,20 @@ class SyncEngine {
                         sent.syncMeta.remoteVersion) {
                   continue;
                 }
+                var committed = latest;
+                if (latest.retiring) {
+                  if (state.referencesImage(sent.id)) {
+                    committed = latest.copyWith(retiring: false);
+                  } else if (sent.photo == null) {
+                    committed = sent;
+                  }
+                }
                 // Keep edits/deletes that happened while the HTTP request was in flight.
-                state.records[sent.id] = latest.copyWith(
+                state.records[sent.id] = committed.copyWith(
                   syncMeta: latest.syncMeta.copyWith(
                     remoteVersion: sent.syncMeta.remoteVersion + 1,
-                    pendingSync: !latest.sameText(sent),
+                    pendingSync:
+                        committed.retiring || !committed.sameText(sent),
                     lastSyncedAt: DateTime.now().toUtc().toIso8601String(),
                   ),
                 );
@@ -256,6 +313,22 @@ class SyncEngine {
                 local.syncMeta.remoteVersion) {
               continue;
             }
+            // A conflict copy may still reference a removed image. Restore
+            // its immutable payload under the newly observed revision.
+            if (local.photo != null &&
+                incoming.photo == null &&
+                state.referencesImage(local.id)) {
+              state.records[local.id] = local.copyWith(
+                retiring: false,
+                syncMeta: incoming.syncMeta.copyWith(
+                  pendingSync: true,
+                  deviceId: _deviceId,
+                  version: incoming.syncMeta.version + 1,
+                ),
+              );
+              report.downloaded++;
+              continue;
+            }
             if (local.syncMeta.pendingSync &&
                 !local.sameText(incoming) &&
                 !local.isOrganization &&
@@ -279,11 +352,10 @@ class SyncEngine {
               }
             }
           }
-          state.records[incoming.id] = incoming.expired(DateTime.now().toUtc())
-              ? tombstone(incoming.id, _deviceId, incoming)
-              : incoming;
+          state.records[incoming.id] = incoming;
           report.downloaded++;
         }
+        state.purgeExpired(DateTime.now().toUtc(), _deviceId);
         state.cursor = page.cursor;
         state.lastSync = DateTime.now().toUtc().toIso8601String();
       });

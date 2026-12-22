@@ -59,6 +59,19 @@ class DevicePairing {
     }
   }
 
+  static ({String origin, String secret})? parse(String code) {
+    final parts = code.trim().split('#');
+    if (parts.length != 2 ||
+        !RegExp(r'^[A-Za-z0-9_-]{24}$').hasMatch(parts.last)) {
+      return null;
+    }
+    try {
+      return (origin: HttpSyncRemote.origin(parts.first), secret: parts.last);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<({String endpoint, String owner, String key})> redeem(
     String code,
   ) async {
@@ -66,14 +79,10 @@ class DevicePairing {
       ..connectionTimeout = const Duration(seconds: 8)
       ..autoUncompress = false;
     try {
-      final parts = code.trim().split('#');
-      if (parts.length != 2 ||
-          !RegExp(r'^[A-Za-z0-9_-]{24}$').hasMatch(parts.last)) {
-        throw failed;
-      }
-      final origin = HttpSyncRemote.origin(parts.first);
+      final pair = parse(code) ?? (throw failed);
+      final origin = pair.origin;
       if (origin.startsWith('http:')) client.findProxy = (_) => 'DIRECT';
-      final keys = await _keys(parts.last);
+      final keys = await _keys(pair.secret);
       Future<List<int>> claim() async {
         final req = await client.postUrl(Uri.parse('$origin/v1/pair'));
         req.followRedirects = false;

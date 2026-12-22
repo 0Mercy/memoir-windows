@@ -1,9 +1,13 @@
 import 'dart:async';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, BoxHeightStyle, BoxWidthStyle;
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kPrimaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../domain/memo.dart';
+import '../domain/memo_image.dart';
+import 'inline_image.dart';
 import 'memo_actions.dart';
 import 'memo_columns.dart';
 import 'memo_sidebar.dart';
@@ -14,6 +18,7 @@ class MemoEditorPage extends StatefulWidget {
     super.key,
     required this.memo,
     required this.save,
+    required this.importImage,
     required this.delete,
     this.initialOffset,
     this.initialScroll = 0,
@@ -38,7 +43,13 @@ class MemoEditorPage extends StatefulWidget {
   organize;
   final Stream<List<Memo>>? updates;
   final Future<void> Function()? onRefresh;
-  final Future<Memo> Function(Memo? previous, String content) save;
+  final Future<Memo> Function(
+    Memo? previous,
+    String content,
+    Map<String, MemoImage> images,
+  )
+  save;
+  final Future<MemoImage?> Function(bool paste) importImage;
   final Future<void> Function(Memo previous) delete;
 
   @override
@@ -46,7 +57,7 @@ class MemoEditorPage extends StatefulWidget {
 }
 
 class MemoEditorPageState extends State<MemoEditorPage> {
-  late final _controller = _NoteController(widget.memo?.content ?? '');
+  late final _controller = _NoteController(widget.memo, _preview);
   late Memo? _current = widget.memo;
   late final _created = DateTime.now();
   final _scroll = ScrollController();
@@ -89,7 +100,7 @@ class MemoEditorPageState extends State<MemoEditorPage> {
         next != oldWidget.memo &&
         next.id == _current?.id &&
         canReplace &&
-        !_current!.sameText(next)) {
+        _needsRefresh(next)) {
       _apply(next);
     }
   }
@@ -110,9 +121,16 @@ class MemoEditorPageState extends State<MemoEditorPage> {
       unawaited(_finish());
       return;
     }
-    if (current.sameText(newer)) return;
+    if (!_needsRefresh(newer)) return;
     _apply(newer);
   }
+
+  bool _needsRefresh(Memo next) =>
+      !_current!.sameText(next) ||
+      next.images.entries.any(
+        (e) =>
+            e.value.available && _controller.images[e.key]?.available != true,
+      );
 
   void _apply(Memo newer) {
     final offset = _controller.selection.extentOffset.clamp(
@@ -121,6 +139,10 @@ class MemoEditorPageState extends State<MemoEditorPage> {
     );
     setState(() {
       _current = newer;
+      _controller.images
+        ..clear()
+        ..addAll(newer.images);
+      _controller.refreshImages();
       _controller.value = TextEditingValue(
         text: newer.content,
         selection: TextSelection.collapsed(offset: offset),
@@ -233,7 +255,11 @@ class MemoEditorPageState extends State<MemoEditorPage> {
   Future<bool> _writeOnce() async {
     try {
       final old = _current;
-      final saved = await widget.save(old, _controller.text);
+      final saved = await widget.save(
+        old,
+        _controller.text,
+        Map.of(_controller.images),
+      );
       if (mounted) {
         setState(() {
           _current = saved;
@@ -281,6 +307,85 @@ class MemoEditorPageState extends State<MemoEditorPage> {
     }
   }
 
+  bool _importing = false;
+  Future<void> _insert(bool paste, {VoidCallback? fallback}) async {
+    if (_busy || _wasComposing || _importing) return;
+    final before = _controller.value;
+    final noteId = _current?.id;
+    _importing = true;
+    try {
+      final image = await widget.importImage(paste);
+      if (!mounted ||
+          _busy ||
+          _wasComposing ||
+          before.text != _controller.text ||
+          (noteId != null && noteId != _current?.id)) {
+        return;
+      }
+      if (image == null) {
+        if (!paste) return;
+        if (fallback != null) {
+          fallback();
+          return;
+        }
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('剪贴板里没有图片')));
+        return;
+      }
+      final range = before.selection.isValid
+          ? before.selection
+          : TextSelection.collapsed(offset: before.text.length);
+      final marker = _controller.attach(image);
+      final leading = range.start > 0 && before.text[range.start - 1] != '\n'
+          ? '\n'
+          : '';
+      final trailing =
+          range.end < before.text.length && before.text[range.end] == '\n'
+          ? ''
+          : '\n';
+      final insert = '$leading$marker$trailing';
+      _replace(
+        range.start,
+        range.end,
+        insert,
+        range.start + leading.length + 2,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法读取图片，请尝试较小的图片或其他格式')));
+      }
+    } finally {
+      _importing = false;
+    }
+  }
+
+  void _replace(int start, int end, String value, int caret) {
+    _controller.value = TextEditingValue(
+      text: _controller.text.replaceRange(start, end, value),
+      selection: TextSelection.collapsed(offset: caret),
+    );
+    _edit(_controller.text);
+    unawaited(_autosave());
+  }
+
+  Future<void> _preview(int index, Uint8List bytes) async {
+    final before = _controller.text;
+    final remove = await viewNoteImage(context, bytes);
+    if (!mounted || _busy || remove != true || before != _controller.text) {
+      return;
+    }
+    final end = index + 1;
+    _replace(
+      index,
+      end < before.length && before[end] == '\n' ? end + 1 : end,
+      '',
+      index,
+    );
+  }
+
   Future<void> _menu(BuildContext anchor) async {
     final box = anchor.findRenderObject()! as RenderBox;
     final placement = _current == null
@@ -296,7 +401,10 @@ class MemoEditorPageState extends State<MemoEditorPage> {
     );
     if (!mounted) return;
     if (action == MemoAction.copy) {
-      await copyMemo(context, _controller.text);
+      await copyMemo(
+        context,
+        readableText(_controller.text, _controller.images),
+      );
     } else if (action == MemoAction.pin || action == MemoAction.move) {
       if (!await _flush() || !mounted || _current == null) return;
       if (action == MemoAction.pin) {
@@ -395,6 +503,20 @@ class MemoEditorPageState extends State<MemoEditorPage> {
                       ),
                     ),
               actions: [
+                PopupMenuButton<bool>(
+                  tooltip: '添加图片',
+                  enabled: !_busy,
+                  icon: Icon(
+                    CupertinoIcons.photo,
+                    size: split ? 19 : 23,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  onSelected: (paste) => _insert(paste),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: false, child: Text('选择图片')),
+                    PopupMenuItem(value: true, child: Text('粘贴图片')),
+                  ],
+                ),
                 if (split && _current != null) ...[
                   IconButton(
                     tooltip: pinned ? '取消置顶' : '置顶',
@@ -463,7 +585,7 @@ class MemoEditorPageState extends State<MemoEditorPage> {
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 760),
-                  child: Padding(
+                  child: _EditorDragArea(
                     padding: EdgeInsets.symmetric(horizontal: split ? 30 : 22),
                     child: Column(
                       children: [
@@ -487,28 +609,63 @@ class MemoEditorPageState extends State<MemoEditorPage> {
                           ),
                         if (showDate) const SizedBox(height: 14),
                         Expanded(
-                          child: TextField(
-                            scrollController: _scroll,
-                            controller: _controller,
-                            readOnly: _busy,
-                            autofocus:
-                                widget.memo == null ||
-                                (split &&
-                                    widget.initialOffset != null &&
-                                    widget.initialOffset! > 0),
-                            onChanged: _edit,
-                            cursorColor: accent,
-                            textAlignVertical: TextAlignVertical.top,
-                            maxLines: null,
-                            expands: true,
-                            style: const TextStyle(fontSize: 16, height: 1.55),
-                            decoration: const InputDecoration(
-                              isCollapsed: true,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              border: InputBorder.none,
-                              hintText: '开始书写…',
-                              filled: false,
+                          child: Actions(
+                            actions: {
+                              PasteTextIntent: _ImagePaste(
+                                (fallback) => _insert(true, fallback: fallback),
+                              ),
+                            },
+                            child: TextField(
+                              contextMenuBuilder: (context, state) =>
+                                  AdaptiveTextSelectionToolbar.buttonItems(
+                                    anchors: state.contextMenuAnchors,
+                                    buttonItems: [
+                                      ...state.contextMenuButtonItems,
+                                      if (!state.widget.readOnly)
+                                        ContextMenuButtonItem(
+                                          label:
+                                              Localizations.localeOf(
+                                                    context,
+                                                  ).languageCode ==
+                                                  'zh'
+                                              ? '粘贴图片'
+                                              : 'Paste Image',
+                                          onPressed: () {
+                                            state.hideToolbar();
+                                            _insert(true);
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                              scrollController: _scroll,
+                              controller: _controller,
+                              readOnly: _busy,
+                              autofocus:
+                                  widget.memo == null ||
+                                  (split &&
+                                      widget.initialOffset != null &&
+                                      widget.initialOffset! > 0),
+                              onChanged: _edit,
+                              cursorColor: accent,
+                              textAlignVertical: TextAlignVertical.top,
+                              // Let the larger title define its own line metrics.
+                              strutStyle: StrutStyle.disabled,
+                              selectionHeightStyle: BoxHeightStyle.max,
+                              selectionWidthStyle: BoxWidthStyle.tight,
+                              maxLines: null,
+                              expands: true,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                height: 1.55,
+                              ),
+                              decoration: const InputDecoration(
+                                isCollapsed: true,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                border: InputBorder.none,
+                                hintText: '开始书写…',
+                                filled: false,
+                              ),
                             ),
                           ),
                         ),
@@ -525,9 +682,135 @@ class MemoEditorPageState extends State<MemoEditorPage> {
   }
 }
 
+// Flutter normally projects points below the text back onto the last row.
+// Treat the whitespace below that row as the end of the document instead.
+class _EditorDragArea extends StatefulWidget {
+  const _EditorDragArea({required this.padding, required this.child});
+  final EdgeInsets padding;
+  final Widget child;
+  @override
+  State<_EditorDragArea> createState() => _EditorDragAreaState();
+}
+
+class _EditorDragAreaState extends State<_EditorDragArea> {
+  EditableTextState? _editor;
+  int? _pointer;
+  int _anchor = 0;
+  double _textBottom = 0;
+  bool _extended = false;
+  bool _margin = false;
+
+  void _start(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kPrimaryMouseButton ||
+        HardwareKeyboard.instance.isShiftPressed) {
+      return;
+    }
+    EditableTextState? found;
+    void find(Element child) {
+      if (child is StatefulElement && child.state is EditableTextState) {
+        found = child.state as EditableTextState;
+      } else if (found == null) {
+        child.visitChildren(find);
+      }
+    }
+
+    context.visitChildElements(find);
+    final editor = found;
+    if (editor == null || editor.widget.readOnly) return;
+    final render = editor.renderEditable;
+    final local = render.globalToLocal(event.position);
+    final value = editor.widget.controller.value;
+    if (value.text.isEmpty ||
+        !value.composing.isCollapsed ||
+        local.dy < 0 ||
+        local.dx > render.size.width) {
+      return;
+    }
+    // The caret uses the body font even at the end of a title. Measure the
+    // final visual line once, in scroll coordinates, using the highlight boxes.
+    final end = TextPosition(offset: value.text.length);
+    final line = render.getLineAtOffset(end);
+    final boxes = render.getBoxesForSelection(line);
+    final bottom = boxes.isEmpty
+        ? render.getLocalRectForCaret(end).bottom
+        : boxes.last.bottom;
+    if (local.dy >= bottom) return;
+    _textBottom = bottom + render.offset.pixels;
+    _anchor = render.getPositionForPoint(event.position).offset;
+    _editor = editor;
+    _pointer = event.pointer;
+    _margin = local.dx < 0;
+    _extended = false;
+  }
+
+  void _move(PointerMoveEvent event) {
+    if (event.pointer != _pointer) return;
+    final editor = _editor!;
+    // Let the field process ordinary drag selection first.
+    scheduleMicrotask(() {
+      if (!mounted || !editor.mounted || _pointer != event.pointer) return;
+      final render = editor.renderEditable;
+      final value = editor.widget.controller.value;
+      if (_anchor > value.text.length || !value.composing.isCollapsed) return;
+      final below =
+          render.globalToLocal(event.position).dy + render.offset.pixels >=
+          _textBottom;
+      if (!below && !_extended && !_margin) return;
+      _extended = below;
+      if (_margin && !render.hasFocus) editor.requestKeyboard();
+      final selection = TextSelection(
+        baseOffset: _anchor,
+        extentOffset: below
+            ? value.text.length
+            : render.getPositionForPoint(event.position).offset,
+      );
+      if (selection != value.selection) {
+        editor.userUpdateTextEditingValue(
+          value.copyWith(selection: selection),
+          SelectionChangedCause.drag,
+        );
+      }
+    });
+  }
+
+  void _end(PointerEvent event) {
+    if (event.pointer != _pointer) return;
+    _pointer = null;
+    _editor = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: _start,
+    onPointerMove: _move,
+    onPointerUp: _end,
+    onPointerCancel: _end,
+    child: Padding(padding: widget.padding, child: widget.child),
+  );
+}
+
 // Keep the title and body in one field so selection and paste work across lines.
 class _NoteController extends TextEditingController {
-  _NoteController(String text) : super(text: text);
+  _NoteController(Memo? note, this.preview)
+    : images = {...?note?.images},
+      super(text: note?.content ?? '');
+  final Map<String, MemoImage> images;
+  final void Function(int, Uint8List) preview;
+  void refreshImages() => notifyListeners();
+  String attach(MemoImage image) {
+    final first = image.id.hashCode % 6400;
+    for (int i = 0; i < 6400; i++) {
+      final key = String.fromCharCode(0xe000 + (first + i) % 6400);
+      if (!images.containsKey(key) && !text.contains(key)) {
+        images[key] = image;
+        return key;
+      }
+    }
+    throw StateError('图片数量已达上限');
+  }
+
   @override
   TextSpan buildTextSpan({
     required BuildContext context,
@@ -559,10 +842,37 @@ class _NoteController extends TextEditingController {
     }
 
     final end = text.indexOf('\n');
+    Iterable<InlineSpan> line(int start, int stop, [TextStyle? font]) sync* {
+      int pos = start;
+      if (images.isNotEmpty) {
+        for (final m in MemoImage.marker.allMatches(text, start)) {
+          if (m.start >= stop) break;
+          final key = m[0]!;
+          final image = images[key];
+          if (image == null) continue;
+          if (pos < m.start) yield part(pos, m.start, font);
+          yield WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: InlineImage(
+              image: image,
+              onLoaded: (bytes) {
+                if (images[key]?.id == image.id) {
+                  images[key] = MemoImage.data(image.id, bytes);
+                }
+              },
+              onOpen: (bytes) => preview(m.start, bytes),
+            ),
+          );
+          pos = m.end;
+        }
+      }
+      if (pos < stop || start == stop) yield part(pos, stop, font);
+    }
+
     return TextSpan(
       style: style,
       children: [
-        part(
+        ...line(
           0,
           end < 0 ? text.length : end,
           const TextStyle(
@@ -571,8 +881,18 @@ class _NoteController extends TextEditingController {
             height: 1.4,
           ),
         ),
-        if (end >= 0) part(end, text.length),
+        if (end >= 0) ...line(end, text.length),
       ],
     );
+  }
+}
+
+class _ImagePaste extends Action<PasteTextIntent> {
+  _ImagePaste(this.insert);
+  final void Function(VoidCallback) insert;
+  @override
+  void invoke(PasteTextIntent intent) {
+    final original = callingAction;
+    insert(() => original?.invoke(intent));
   }
 }
