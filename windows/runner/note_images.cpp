@@ -53,7 +53,7 @@ Bytes Resize(Gdiplus::Bitmap* source) {
     Gdiplus::Bitmap frame(width, height, PixelFormat24bppRGB);
     {
       Gdiplus::Graphics g(&frame);
-      g.Clear(Gdiplus::Color::White);
+      g.Clear(Gdiplus::Color(255, 255, 255));
       g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
       if (g.DrawImage(source, 0, 0, width, height) != Gdiplus::Ok) return {};
     }
