@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import '../domain/memo_image.dart';
 
 enum FolderAction { rename, remove }
 
@@ -108,17 +109,141 @@ Future<T?> _showActions<T extends Enum>(
   );
 }
 
-Future<void> copyMemo(BuildContext context, String content) async {
-  var message = '已复制到剪贴板';
+Future<void> copyMemo(
+  BuildContext context,
+  String content,
+  Map<String, MemoImage> images,
+  Future<void> Function(Uint8List) copyImage,
+) async {
   try {
-    await Clipboard.setData(ClipboardData(text: content));
-  } on PlatformException {
-    message = '无法访问剪贴板，请重试';
+    final image = images[content.trim()];
+    if (image != null) {
+      await copyImage(await image.read());
+    } else {
+      await Clipboard.setData(
+        ClipboardData(text: readableText(content, images)),
+      );
+    }
+  } catch (_) {
+    if (context.mounted) showCopyNotice(context, error: '无法访问剪贴板，请重试');
+    return;
   }
-  if (context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+  if (context.mounted) showCopyNotice(context);
+}
+
+// The preview is a dialog above the editor's Scaffold. Use the same overlay
+// for both, without displacing a pending undo action in ScaffoldMessenger.
+final _copyNotices = Expando<OverlayEntry>();
+
+void showCopyNotice(BuildContext context, {String? error}) {
+  final overlay = Overlay.of(context, rootOverlay: true);
+  _copyNotices[overlay]
+    ?..remove()
+    ..dispose();
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (_) => _CopyNotice(
+      error: error,
+      onDismiss: () {
+        if (_copyNotices[overlay] != entry) return;
+        _copyNotices[overlay] = null;
+        entry.remove();
+        entry.dispose();
+      },
+    ),
+  );
+  _copyNotices[overlay] = entry;
+  overlay.insert(entry);
+}
+
+class _CopyNotice extends StatefulWidget {
+  const _CopyNotice({required this.error, required this.onDismiss});
+  final String? error;
+  final VoidCallback onDismiss;
+
+  @override
+  State<_CopyNotice> createState() => _CopyNoticeState();
+}
+
+class _CopyNoticeState extends State<_CopyNotice> {
+  late final Timer _timer;
+  bool _visible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(
+      Duration(milliseconds: widget.error == null ? 1200 : 2200),
+      () => setState(() => _visible = false),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Positioned(
+      bottom:
+          MediaQuery.viewInsetsOf(context).bottom +
+          MediaQuery.paddingOf(context).bottom +
+          24,
+      left: 12,
+      right: 12,
+      child: IgnorePointer(
+        child: Center(
+          child: AnimatedOpacity(
+            opacity: _visible ? 1 : 0,
+            duration: const Duration(milliseconds: 160),
+            onEnd: widget.onDismiss,
+            child: Material(
+              color: Theme.of(context).popupMenuTheme.color ?? colors.surface,
+              surfaceTintColor: Colors.transparent,
+              elevation: 5,
+              shadowColor: Colors.black.withValues(alpha: .2),
+              shape: StadiumBorder(
+                side: BorderSide(color: colors.outlineVariant, width: .5),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.error == null
+                          ? CupertinoIcons.check_mark
+                          : CupertinoIcons.exclamationmark_circle,
+                      size: 16,
+                      color: widget.error == null
+                          ? colors.onSurfaceVariant
+                          : colors.error,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          widget.error ?? '已复制到剪贴板',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: colors.onSurface, fontSize: 13),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

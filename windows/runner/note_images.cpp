@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <memory>
 #include <vector>
+#include <variant>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -67,6 +68,31 @@ Bytes Resize(Gdiplus::Bitmap* source) {
   return {};
 }
 
+bool CopyImage(HWND window, const Bytes& bytes) {
+  if (bytes.empty() || bytes.size() > kLimit) return false;
+  IStream* stream = nullptr;
+  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+  HBITMAP bitmap = nullptr;
+  const ULONG size = static_cast<ULONG>(bytes.size());
+  ULONG written = 0;
+  if (SUCCEEDED(stream->Write(bytes.data(), size, &written)) && written == size &&
+      SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
+    Gdiplus::Bitmap image(stream);
+    if (image.GetLastStatus() == Gdiplus::Ok)
+      image.GetHBITMAP(Gdiplus::Color(255, 255, 255), &bitmap);
+  }
+  stream->Release();
+  if (!bitmap) return false;
+  bool copied = false;
+  if (OpenClipboard(window)) {
+    copied = EmptyClipboard() && SetClipboardData(CF_BITMAP, bitmap) != nullptr;
+    CloseClipboard();
+  }
+  // Only a successful transfer gives Windows ownership of the bitmap.
+  if (!copied) DeleteObject(bitmap);
+  return copied;
+}
+
 Bytes Import(HWND window, bool paste, bool& cancelled) {
   std::unique_ptr<Gdiplus::Bitmap> source;
   if (paste) {
@@ -103,11 +129,18 @@ void RegisterNoteImages(HWND window, flutter::BinaryMessenger* messenger) {
   channel.SetMethodCallHandler([window](const flutter::MethodCall<>& call,
       std::unique_ptr<flutter::MethodResult<>> result) {
     const bool paste = call.method_name() == "paste";
-    if (!paste && call.method_name() != "pick") return result->NotImplemented();
+    const bool copy = call.method_name() == "copy";
+    if (!copy && !paste && call.method_name() != "pick") return result->NotImplemented();
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token = 0;
     if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok)
       return result->Error("IMAGE", "Image unavailable");
+    if (copy) {
+      const auto* bytes = std::get_if<Bytes>(call.arguments());
+      const bool copied = bytes && CopyImage(window, *bytes);
+      Gdiplus::GdiplusShutdown(token);
+      return result->Success(flutter::EncodableValue(copied));
+    }
     bool cancelled = false;
     auto data = Import(window, paste, cancelled);
     Gdiplus::GdiplusShutdown(token);

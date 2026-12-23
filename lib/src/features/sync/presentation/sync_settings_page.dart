@@ -396,22 +396,63 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
             : last == null
             ? '已连接'
             : '最近同步于 ${last.month}月${last.day}日 ${memoTime(last)}');
-    final caption = TextStyle(
+    final compact =
+        MediaQuery.sizeOf(context).width < 450 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18;
+    final caption = Theme.of(context).textTheme.bodySmall!.copyWith(
       color: colors.onSurfaceVariant,
-      fontSize: 14,
-      height: 1.5,
+      fontSize: 13,
+      height: 1.4,
     );
+    final rule = Divider(
+      indent: 16,
+      endIndent: 16,
+      color: colors.outlineVariant,
+    );
+    const chevron = Icon(CupertinoIcons.chevron_right, size: 15);
     Widget group(List<Widget> children) => Material(
       color: colors.surface,
-      borderRadius: BorderRadius.circular(16),
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
+      child: ListTileTheme(
+        data: ListTileThemeData(
+          iconColor: colors.onSurfaceVariant,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 2,
+          ),
+          horizontalTitleGap: 12,
+          minLeadingWidth: 22,
+          titleTextStyle: Theme.of(context).textTheme.bodyMedium!.copyWith(
+            color: colors.onSurface,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+          ),
+          subtitleTextStyle: caption,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
       ),
     );
+    final syncButton = TextButton.icon(
+      onPressed: widget.busy ? null : widget.onRefresh,
+      style: TextButton.styleFrom(
+        backgroundColor: colors.primary.withValues(alpha: .09),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      ),
+      icon: const Icon(CupertinoIcons.arrow_clockwise, size: 16),
+      label: const Text('立即同步'),
+    );
     return Scaffold(
+      backgroundColor: colors.surface,
       appBar: AppBar(
+        backgroundColor: colors.surface,
+        scrolledUnderElevation: 0,
         title: const Text('账户与同步'),
         leading: BackButton(onPressed: widget.onBack),
         actions: [
@@ -437,46 +478,74 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
               children: [
                 group([
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 8,
+                  Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: .10),
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: Icon(
+                            connected
+                                ? CupertinoIcons.cloud
+                                : CupertinoIcons.lock_shield,
+                            color: colors.primary,
+                            size: 25,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                connected ? '跨设备同步' : '本地备忘录',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 17,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                detail,
+                                style: widget.problem == null
+                                    ? caption
+                                    : caption.copyWith(color: colors.error),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (widget.busy)
+                          const CupertinoActivityIndicator()
+                        else if (connected && !compact) ...[
+                          const SizedBox(width: 12),
+                          syncButton,
+                        ],
+                      ],
                     ),
-                    leading: Icon(
-                      connected
-                          ? CupertinoIcons.cloud
-                          : CupertinoIcons.lock_shield,
-                      color: colors.primary,
-                      size: 30,
-                    ),
-                    title: Text(
-                      connected ? '跨设备同步' : '本地备忘录',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      detail,
-                      style: widget.problem == null
-                          ? caption
-                          : caption.copyWith(color: colors.error),
-                    ),
-                    trailing: widget.busy
-                        ? const CupertinoActivityIndicator()
-                        : null,
                   ),
                   if (connected) ...[
-                    const Divider(indent: 18),
+                    rule,
                     ListTile(
+                      leading: const Icon(
+                        CupertinoIcons.person_crop_circle,
+                        size: 22,
+                      ),
                       title: Text('账号 · ${view.accountLabel}'),
                       subtitle: Text(view.endpoint!),
                     ),
-                    const Divider(indent: 18),
-                    TextButton(
-                      onPressed: widget.busy ? null : widget.onRefresh,
-                      child: const Text('立即同步'),
-                    ),
+                    if (compact && !widget.busy)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                        child: syncButton,
+                      ),
                   ],
                 ]),
-                const SizedBox(height: 24),
+                const SizedBox(height: 18),
                 if (!connected) ...[
                   if (!view.bound && widget.onRegister != null) ...[
                     group([
@@ -606,32 +675,33 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                     ),
                   ),
                 ] else ...[
-                  Text(
-                    '打开应用时会自动同步。离线修改先保存在本机，联网后重试。遇到不同版本会保留副本。',
-                    style: caption,
-                  ),
-                  const SizedBox(height: 18),
                   group([
                     ListTile(
-                      leading: const Icon(CupertinoIcons.link),
+                      leading: const Icon(CupertinoIcons.link, size: 22),
                       title: Text(_issuing ? '正在配对…' : '生成配对码'),
                       subtitle: const Text('将另一台设备加入同一账号'),
+                      trailing: chevron,
                       onTap: widget.busy || _issuing ? null : _issue,
                     ),
                     if (_allowed) ...[
-                      const Divider(indent: 18),
+                      rule,
                       ListTile(
-                        leading: const Icon(CupertinoIcons.envelope),
+                        leading: const Icon(CupertinoIcons.envelope, size: 21),
                         title: const Text('生成邀请码'),
                         subtitle: const Text('邀请朋友注册独立账号，不共享你的内容'),
+                        trailing: chevron,
                         onTap: widget.busy || _issuing ? null : _invite,
                       ),
                     ],
                     if (widget.clipboard case final status?) ...[
-                      const Divider(indent: 18),
+                      rule,
                       ValueListenableBuilder<String>(
                         valueListenable: status,
                         builder: (_, value, child) => SwitchListTile.adaptive(
+                          secondary: const Icon(
+                            CupertinoIcons.doc_on_clipboard,
+                            size: 21,
+                          ),
                           title: const Text('跨设备剪贴板'),
                           subtitle: Text(
                             value.isEmpty ? '在 Mac 和 Windows 间直接复制粘贴文字' : value,
@@ -642,20 +712,31 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                       ),
                     ],
                   ]),
-                  const SizedBox(height: 18),
-                  group([
-                    TextButton(
-                      onPressed: widget.busy || _issuing ? null : _disconnect,
-                      child: Text(
-                        '断开此设备',
-                        style: TextStyle(color: colors.error),
-                      ),
-                    ),
-                  ]),
                 ],
                 if (widget.updateTile case final tile?) ...[
                   const SizedBox(height: 18),
                   group([tile]),
+                ],
+                if (connected) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      '打开应用时自动同步。离线修改会在联网后重试，遇到冲突时保留副本。',
+                      style: caption,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: widget.busy || _issuing ? null : _disconnect,
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.error,
+                      ),
+                      child: const Text('断开此设备'),
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -771,10 +852,10 @@ class _CopyPairCodeState extends State<_CopyPairCode> {
     ),
     label: Text(
       _copied
-          ? '已复制配对码'
+          ? '已复制'
           : _failed
           ? '复制失败，重试'
-          : '复制配对码',
+          : '复制',
     ),
   );
 }

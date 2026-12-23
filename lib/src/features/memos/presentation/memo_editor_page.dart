@@ -19,6 +19,7 @@ class MemoEditorPage extends StatefulWidget {
     required this.memo,
     required this.save,
     required this.importImage,
+    required this.copyImage,
     required this.delete,
     this.initialOffset,
     this.initialScroll = 0,
@@ -50,6 +51,7 @@ class MemoEditorPage extends StatefulWidget {
   )
   save;
   final Future<MemoImage?> Function(bool paste) importImage;
+  final Future<void> Function(Uint8List bytes) copyImage;
   final Future<void> Function(Memo previous) delete;
 
   @override
@@ -57,7 +59,11 @@ class MemoEditorPage extends StatefulWidget {
 }
 
 class MemoEditorPageState extends State<MemoEditorPage> {
-  late final _controller = _NoteController(widget.memo, _preview);
+  late final _controller = _NoteController(
+    widget.memo,
+    _preview,
+    (bytes) => _copyImage(bytes),
+  );
   late Memo? _current = widget.memo;
   late final _created = DateTime.now();
   final _scroll = ScrollController();
@@ -371,9 +377,62 @@ class MemoEditorPageState extends State<MemoEditorPage> {
     unawaited(_autosave());
   }
 
+  Future<void> _copyImage(Uint8List bytes) async {
+    await _copy(() => widget.copyImage(bytes));
+  }
+
+  Future<void> _copy(Future<void> Function() write, {bool cut = false}) async {
+    final before = _controller.value;
+    try {
+      await write();
+      if (!mounted) return;
+      if (cut && !_busy && before == _controller.value) {
+        _replace(
+          before.selection.start,
+          before.selection.end,
+          '',
+          before.selection.start,
+        );
+      }
+    } catch (_) {
+      if (mounted) showCopyNotice(context, error: '复制失败，请重试');
+      return;
+    }
+    if (mounted) showCopyNotice(context);
+  }
+
+  bool _copySelection(bool cut) {
+    final range = _controller.selection;
+    if (!range.isValid || range.isCollapsed || _controller.images.isEmpty) {
+      return false;
+    }
+    final selected = range.textInside(_controller.text);
+    final display = readableText(selected, _controller.images);
+    if (display == selected) return false;
+    final image = _controller.images[selected.trim()];
+    if (cut && (_busy || _wasComposing)) return true;
+    if (cut && image == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请单独剪切图片或文字，以免丢失图片。')));
+      return true;
+    }
+    final copyImage = widget.copyImage;
+    unawaited(
+      _copy(() async {
+        if (image != null) {
+          await copyImage(await image.read());
+        } else {
+          await Clipboard.setData(ClipboardData(text: display));
+        }
+      }, cut: cut),
+    );
+    return true;
+  }
+
   Future<void> _preview(int index, Uint8List bytes) async {
     final before = _controller.text;
-    final remove = await viewNoteImage(context, bytes);
+    final remove = await viewNoteImage(context, bytes, () => _copyImage(bytes));
     if (!mounted || _busy || remove != true || before != _controller.text) {
       return;
     }
@@ -403,7 +462,9 @@ class MemoEditorPageState extends State<MemoEditorPage> {
     if (action == MemoAction.copy) {
       await copyMemo(
         context,
-        readableText(_controller.text, _controller.images),
+        _controller.text,
+        _controller.images,
+        widget.copyImage,
       );
     } else if (action == MemoAction.pin || action == MemoAction.move) {
       if (!await _flush() || !mounted || _current == null) return;
@@ -505,6 +566,12 @@ class MemoEditorPageState extends State<MemoEditorPage> {
               actions: [
                 PopupMenuButton<bool>(
                   tooltip: '添加图片',
+                  position: PopupMenuPosition.under,
+                  clipBehavior: Clip.antiAlias,
+                  constraints: const BoxConstraints(
+                    minWidth: 164,
+                    maxWidth: 240,
+                  ),
                   enabled: !_busy,
                   icon: Icon(
                     CupertinoIcons.photo,
@@ -512,9 +579,34 @@ class MemoEditorPageState extends State<MemoEditorPage> {
                     color: colors.onSurfaceVariant,
                   ),
                   onSelected: (paste) => _insert(paste),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: false, child: Text('选择图片')),
-                    PopupMenuItem(value: true, child: Text('粘贴图片')),
+                  itemBuilder: (_) => [
+                    for (final paste in [false, true])
+                      PopupMenuItem(
+                        value: paste,
+                        height: split ? 38 : 46,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                paste ? '粘贴图片' : '选择图片',
+                                style: TextStyle(
+                                  fontSize: split ? 14 : 16,
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Icon(
+                              paste
+                                  ? CupertinoIcons.doc_on_clipboard
+                                  : CupertinoIcons.photo,
+                              size: 18,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
                 if (split && _current != null) ...[
@@ -611,60 +703,103 @@ class MemoEditorPageState extends State<MemoEditorPage> {
                         Expanded(
                           child: Actions(
                             actions: {
+                              CopySelectionTextIntent: _ImageCopy(
+                                _copySelection,
+                              ),
                               PasteTextIntent: _ImagePaste(
                                 (fallback) => _insert(true, fallback: fallback),
                               ),
                             },
-                            child: TextField(
-                              contextMenuBuilder: (context, state) =>
-                                  AdaptiveTextSelectionToolbar.buttonItems(
-                                    anchors: state.contextMenuAnchors,
-                                    buttonItems: [
-                                      ...state.contextMenuButtonItems,
-                                      if (!state.widget.readOnly)
-                                        ContextMenuButtonItem(
-                                          label:
-                                              Localizations.localeOf(
-                                                    context,
-                                                  ).languageCode ==
-                                                  'zh'
-                                              ? '粘贴图片'
-                                              : 'Paste Image',
-                                          onPressed: () {
-                                            state.hideToolbar();
-                                            _insert(true);
-                                          },
-                                        ),
-                                    ],
-                                  ),
-                              scrollController: _scroll,
-                              controller: _controller,
-                              readOnly: _busy,
-                              autofocus:
-                                  widget.memo == null ||
-                                  (split &&
-                                      widget.initialOffset != null &&
-                                      widget.initialOffset! > 0),
-                              onChanged: _edit,
-                              cursorColor: accent,
-                              textAlignVertical: TextAlignVertical.top,
-                              // Let the larger title define its own line metrics.
-                              strutStyle: StrutStyle.disabled,
-                              selectionHeightStyle: BoxHeightStyle.max,
-                              selectionWidthStyle: BoxWidthStyle.tight,
-                              maxLines: null,
-                              expands: true,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                height: 1.55,
-                              ),
-                              decoration: const InputDecoration(
-                                isCollapsed: true,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                border: InputBorder.none,
-                                hintText: '开始书写…',
-                                filled: false,
+                            child: ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _controller,
+                              builder: (context, value, child) {
+                                final selection = value.selection;
+                                final onlyImage =
+                                    _controller.images.isNotEmpty &&
+                                    selection.isValid &&
+                                    !selection.isCollapsed &&
+                                    _controller.images.containsKey(
+                                      selection.textInside(value.text).trim(),
+                                    );
+                                return DefaultSelectionStyle.merge(
+                                  selectionColor: onlyImage
+                                      ? Colors.transparent
+                                      : null,
+                                  child: child!,
+                                );
+                              },
+                              child: TextField(
+                                contextMenuBuilder: (context, state) =>
+                                    AdaptiveTextSelectionToolbar.buttonItems(
+                                      anchors: state.contextMenuAnchors,
+                                      buttonItems: [
+                                        for (final item
+                                            in state.contextMenuButtonItems)
+                                          if (item.type ==
+                                                  ContextMenuButtonType.copy ||
+                                              item.type ==
+                                                  ContextMenuButtonType.cut)
+                                            ContextMenuButtonItem(
+                                              type: item.type,
+                                              label: item.label,
+                                              onPressed: () {
+                                                if (_copySelection(
+                                                  item.type ==
+                                                      ContextMenuButtonType.cut,
+                                                )) {
+                                                  state.hideToolbar();
+                                                } else {
+                                                  item.onPressed?.call();
+                                                }
+                                              },
+                                            )
+                                          else
+                                            item,
+                                        if (!state.widget.readOnly)
+                                          ContextMenuButtonItem(
+                                            label:
+                                                Localizations.localeOf(
+                                                      context,
+                                                    ).languageCode ==
+                                                    'zh'
+                                                ? '粘贴图片'
+                                                : 'Paste Image',
+                                            onPressed: () {
+                                              state.hideToolbar();
+                                              _insert(true);
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                scrollController: _scroll,
+                                controller: _controller,
+                                readOnly: _busy,
+                                autofocus:
+                                    widget.memo == null ||
+                                    (split &&
+                                        widget.initialOffset != null &&
+                                        widget.initialOffset! > 0),
+                                onChanged: _edit,
+                                cursorColor: accent,
+                                textAlignVertical: TextAlignVertical.top,
+                                // Let the larger title define its own line metrics.
+                                strutStyle: StrutStyle.disabled,
+                                selectionHeightStyle: BoxHeightStyle.max,
+                                selectionWidthStyle: BoxWidthStyle.tight,
+                                maxLines: null,
+                                expands: true,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  height: 1.55,
+                                ),
+                                decoration: const InputDecoration(
+                                  isCollapsed: true,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  border: InputBorder.none,
+                                  hintText: '开始书写…',
+                                  filled: false,
+                                ),
                               ),
                             ),
                           ),
@@ -793,11 +928,12 @@ class _EditorDragAreaState extends State<_EditorDragArea> {
 
 // Keep the title and body in one field so selection and paste work across lines.
 class _NoteController extends TextEditingController {
-  _NoteController(Memo? note, this.preview)
+  _NoteController(Memo? note, this.preview, this.copyImage)
     : images = {...?note?.images},
       super(text: note?.content ?? '');
   final Map<String, MemoImage> images;
   final void Function(int, Uint8List) preview;
+  final ValueChanged<Uint8List> copyImage;
   void refreshImages() => notifyListeners();
   String attach(MemoImage image) {
     final first = image.id.hashCode % 6400;
@@ -855,6 +991,19 @@ class _NoteController extends TextEditingController {
             alignment: PlaceholderAlignment.middle,
             child: InlineImage(
               image: image,
+              selected:
+                  selection.isValid &&
+                  selection.start <= m.start &&
+                  selection.end >= m.end,
+              onSelect: () {
+                if (m.end <= text.length && text[m.start] == key) {
+                  selection = TextSelection(
+                    baseOffset: m.start,
+                    extentOffset: m.end,
+                  );
+                }
+              },
+              onCopy: copyImage,
               onLoaded: (bytes) {
                 if (images[key]?.id == image.id) {
                   images[key] = MemoImage.data(image.id, bytes);
@@ -894,5 +1043,14 @@ class _ImagePaste extends Action<PasteTextIntent> {
   void invoke(PasteTextIntent intent) {
     final original = callingAction;
     insert(() => original?.invoke(intent));
+  }
+}
+
+class _ImageCopy extends Action<CopySelectionTextIntent> {
+  _ImageCopy(this.copy);
+  final bool Function(bool cut) copy;
+  @override
+  void invoke(CopySelectionTextIntent intent) {
+    if (!copy(intent.collapseSelection)) callingAction?.invoke(intent);
   }
 }

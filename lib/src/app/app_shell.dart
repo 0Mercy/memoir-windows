@@ -582,6 +582,7 @@ class _AppShellState extends State<AppShell> {
       updates: onClose == null ? _updates.stream : null,
       onRefresh: _view.endpoint == null ? null : () => _sync(),
       importImage: importNoteImage,
+      copyImage: copyNoteImage,
       save: (previous, text, images) async {
         final stored = await _memoService.saveMemo(
           editing: previous,
@@ -860,6 +861,7 @@ class _AppShellState extends State<AppShell> {
     }
     if (!_settings) {
       return MemoHomePage(
+        copyImage: copyNoteImage,
         key: widget.updater == null ? null : _home,
         initialId: switch (widget.configStore.editorPosition) {
           (open: true, id: final id, offset: _, scroll: _) => id,

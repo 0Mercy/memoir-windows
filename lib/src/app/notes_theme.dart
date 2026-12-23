@@ -25,6 +25,17 @@ ThemeData notesTheme(Brightness brightness) {
     colorScheme: scheme,
     brightness: brightness,
     scaffoldBackgroundColor: background,
+    popupMenuTheme: PopupMenuThemeData(
+      color: dark ? const Color(0xFF2C2C2E) : card,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.black.withValues(alpha: dark ? .42 : .20),
+      elevation: 8,
+      menuPadding: const EdgeInsets.symmetric(vertical: 4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(15),
+        side: BorderSide(width: .5, color: scheme.outlineVariant),
+      ),
+    ),
     cupertinoOverrideTheme: CupertinoThemeData(
       primaryColor: accent,
       brightness: brightness,

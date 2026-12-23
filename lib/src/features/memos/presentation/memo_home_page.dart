@@ -29,6 +29,7 @@ class MemoHomePage extends StatefulWidget {
   const MemoHomePage({
     super.key,
     required this.initialId,
+    required this.copyImage,
     required this.batch,
     required this.departing,
     required this.initialWidths,
@@ -50,6 +51,7 @@ class MemoHomePage extends StatefulWidget {
     this.onRefresh,
     this.syncProblem,
   });
+  final Future<void> Function(Uint8List bytes) copyImage;
   final MemoEditorPage Function(
     Memo?,
     String?, {
@@ -272,7 +274,14 @@ class MemoHomePageState extends State<MemoHomePage> {
     for (final memo in widget.memos) {
       counts.update(_filed(memo), (n) => n + 1, ifAbsent: () => 1);
     }
+    final connected = widget.onRefresh != null;
+    final syncProblem = connected && widget.syncProblem != null;
     final sidebar = MemoSidebar(
+      syncProblem: syncProblem,
+      onSettings: () {
+        _shell.currentState?.closeDrawer();
+        _afterSave(widget.onSettings);
+      },
       glass: glass,
       onHide: () {
         if (wide) {
@@ -341,7 +350,6 @@ class MemoHomePageState extends State<MemoHomePage> {
     final editing =
         desktop && (split || !_selecting) && (_draft || _activeId != null);
 
-    final connected = widget.onRefresh != null;
     final toolColor = colors.onSurfaceVariant;
     final choose = IconButton(
       tooltip: '选择备忘录',
@@ -394,19 +402,6 @@ class MemoHomePageState extends State<MemoHomePage> {
         ),
       ),
     );
-    final settings = IconButton(
-      tooltip: '账户与同步',
-      onPressed: () => _afterSave(widget.onSettings),
-      icon: Icon(
-        connected && widget.syncProblem != null
-            ? CupertinoIcons.exclamationmark_circle
-            : CupertinoIcons.ellipsis_circle,
-        color: connected && widget.syncProblem != null
-            ? colors.error
-            : toolColor,
-        size: split ? 18 : 23,
-      ),
-    );
     final compose = IconButton(
       tooltip: '新建备忘录',
       onPressed: _create,
@@ -438,7 +433,7 @@ class MemoHomePageState extends State<MemoHomePage> {
                   icon: Icon(
                     CupertinoIcons.sidebar_left,
                     size: split ? 18 : 22,
-                    color: toolColor,
+                    color: syncProblem ? colors.error : toolColor,
                   ),
                 ),
               Expanded(
@@ -459,7 +454,6 @@ class MemoHomePageState extends State<MemoHomePage> {
                 ),
               ),
               if (!split) choose,
-              settings,
               if (desktop) compose,
             ],
           ),
@@ -657,7 +651,12 @@ class MemoHomePageState extends State<MemoHomePage> {
                     case MemoAction.delete:
                       await remove();
                     case MemoAction.copy:
-                      await copyMemo(context, memo.displayContent);
+                      await copyMemo(
+                        context,
+                        memo.content,
+                        memo.images,
+                        widget.copyImage,
+                      );
                     case MemoAction.pin:
                       widget.pin(memo, !_pinned(memo));
                     case MemoAction.move:

@@ -56,6 +56,8 @@ class MemoSidebar extends StatelessWidget {
     required this.onHide,
     required this.trashCount,
     required this.onTrash,
+    required this.onSettings,
+    required this.syncProblem,
     required this.onVault,
   });
   final Map<String, String> folders;
@@ -68,6 +70,8 @@ class MemoSidebar extends StatelessWidget {
   final VoidCallback onHide;
   final int trashCount;
   final VoidCallback onTrash;
+  final VoidCallback onSettings;
+  final bool syncProblem;
   final VoidCallback? onVault;
 
   Future<void> _edit(BuildContext context, [String? id]) async {
@@ -118,7 +122,13 @@ class MemoSidebar extends StatelessWidget {
     final desktop =
         Theme.of(context).platform == TargetPlatform.macOS ||
         Theme.of(context).platform == TargetPlatform.windows;
-    Widget row(String? id, String name, IconData icon, {VoidCallback? action}) {
+    Widget row(
+      String? id,
+      String name,
+      IconData icon, {
+      VoidCallback? action,
+      Color? iconColor,
+    }) {
       final active = action == null && id == selected;
       final personal = id != null && id.isNotEmpty;
       final labelColor = active
@@ -158,7 +168,7 @@ class MemoSidebar extends StatelessWidget {
                               ? Colors.black
                               : active
                               ? labelColor
-                              : colors.onSurfaceVariant,
+                              : iconColor ?? colors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 9),
                         Expanded(
@@ -305,6 +315,26 @@ class MemoSidebar extends StatelessWidget {
                     action: onTrash,
                   ),
                 ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20),
+              child: Divider(),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(11, 6, 11, 8),
+              child: Tooltip(
+                message: '账户与同步',
+                excludeFromSemantics: true,
+                child: row(
+                  null,
+                  '账户与同步',
+                  syncProblem
+                      ? CupertinoIcons.exclamationmark_circle
+                      : CupertinoIcons.person_crop_circle,
+                  action: onSettings,
+                  iconColor: syncProblem ? colors.error : null,
+                ),
               ),
             ),
           ],
