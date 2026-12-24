@@ -5,6 +5,7 @@ import '../features/updates/application/desktop_updater.dart';
 import '../features/updates/domain/desktop_release.dart';
 import '../features/updates/presentation/update_dialog.dart';
 import '../features/sync/application/desktop_clipboard.dart';
+import '../features/clipboard/presentation/history_page.dart';
 import '../features/vault/application/vault_service.dart';
 import '../features/vault/presentation/vault_page.dart';
 import '../features/sync/presentation/sync_settings_page.dart';
@@ -28,6 +29,7 @@ import 'package:secure_memo_app/src/features/memos/presentation/memo_home_page.d
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
+    this.clipboard,
     this.updater,
     required this.vault,
     required this.initialConfig,
@@ -38,6 +40,7 @@ class AppShell extends StatefulWidget {
     required this.bootstrapService,
   });
 
+  final DesktopClipboard? clipboard;
   final DesktopUpdater? updater;
   final VaultService? vault;
   final AppConfig initialConfig;
@@ -124,24 +127,25 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  final _clipboard = DesktopClipboard();
+  DesktopClipboard? get _clipboard => widget.clipboard;
   int _clipChange = 0;
 
   Future<void> _clipboardMode([bool? enable]) async {
-    if (!DesktopClipboard.supported) return;
+    final desktop = _clipboard;
+    if (desktop == null) return;
     final ticket = ++_clipChange;
-    if (enable == false) _clipboard.stop();
+    if (enable == false) desktop.stop();
     try {
       final sync = _memoService.sync;
       final link = enable == null
           ? await sync.clipboardLink()
           : await sync.setClipboard(enable);
       if (mounted && ticket == _clipChange && link != null) {
-        _clipboard.start(link);
+        desktop.start(link);
       }
     } catch (_) {
       if (mounted && ticket == _clipChange) {
-        _clipboard.stop();
+        desktop.stop();
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('剪贴板已停止，未能读取或保存设置')));
@@ -257,14 +261,14 @@ class _AppShellState extends State<AppShell> {
         }
       },
     );
-    _clipboard.onPause = () => unawaited(_clipboardMode(false));
+    _clipboard?.onPause = () => unawaited(_clipboardMode(false));
     _initializeApp();
   }
 
   @override
   void dispose() {
     widget.updater?.bindMenu(null);
-    _clipboard.dispose();
+    _clipboard?.dispose();
     _expiry?.cancel();
     _poll?.cancel();
     _stopEvents();
@@ -317,6 +321,7 @@ class _AppShellState extends State<AppShell> {
         });
       }
     }
+    if (!_hasCompletedInitialLoad) unawaited(_clipboard?.history?.load());
     if (!_hasCompletedInitialLoad &&
         _view.endpoint != null &&
         _view.shareClipboard) {
@@ -426,7 +431,7 @@ class _AppShellState extends State<AppShell> {
     if (endpoint == null && _view.endpoint == null && pair == null) return;
     if (disconnect || endpoint != null || pair != null) {
       ++_clipChange;
-      _clipboard.stop();
+      _clipboard?.stop();
       _stopEvents();
     }
     _poll?.cancel();
@@ -625,6 +630,26 @@ class _AppShellState extends State<AppShell> {
     } catch (_) {
       if (mounted) setState(() => _loadFailed = true);
     }
+  }
+
+  Future<void> _openHistory() async {
+    final desktop = _clipboard;
+    final history = desktop?.history;
+    if (desktop == null ||
+        history == null ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        pageBuilder: (_, _, _) =>
+            HistoryPage(history: history, restore: desktop.restore),
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        allowSnapshotting: false,
+      ),
+    );
   }
 
   Future<void> _openVault() async {
@@ -868,6 +893,7 @@ class _AppShellState extends State<AppShell> {
           _ => null,
         },
         batch: _batch,
+        onHistory: _clipboard?.history == null ? null : _openHistory,
         onVault: widget.vault == null ? null : _openVault,
         departing: _departing,
         initialWidths: widget.configStore.columnWidths,
@@ -929,7 +955,7 @@ class _AppShellState extends State<AppShell> {
               invitation: _memoService.sync.invitation,
               onRegister: (endpoint, code, key) =>
                   _sync(endpoint: endpoint, key: key, invitation: code),
-              clipboard: DesktopClipboard.supported ? _clipboard : null,
+              clipboard: _clipboard,
               onClipboard: _clipboardMode,
               busy: _isSyncing,
               problem: _problem,

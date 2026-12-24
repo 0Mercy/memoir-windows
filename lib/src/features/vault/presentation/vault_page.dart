@@ -212,7 +212,7 @@ class _VaultPageState extends State<VaultPage> {
                       ? Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('无法启用密码库隐私保护'),
+                            const Text('密码库暂时无法打开'),
                             TextButton(
                               onPressed: _exit,
                               child: const Text('返回备忘录'),

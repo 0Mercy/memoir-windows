@@ -508,7 +508,7 @@ class _VaultSettingsState extends State<VaultSettings> {
                     ],
                   ),
                   const VaultCaption(
-                    '仅保存在本机，不随备忘录同步。换机时，先导出备份，再在新设备上选择“从加密备份恢复”。请妥善保管导出时的密码。',
+                    '仅保存在本机，不随备忘录同步。换机时，先导出备份，再在新设备上选择“从加密备份恢复”。恢复时需要输入导出密码。',
                   ),
                   const SizedBox(height: 12),
                   VaultGroup(

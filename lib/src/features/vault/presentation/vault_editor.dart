@@ -401,9 +401,8 @@ class _VaultEditorState extends State<VaultEditor> {
               ),
           ],
         ),
-        if (template == VaultTemplate.bank)
-          const VaultCaption('卡号仅填写数字，默认隐藏。请勿在此记录取款或支付密码。'),
-        const VaultCaption('空字段不会保存。敏感内容请用“密码”或“隐藏文本”。锁定后会丢弃未保存的编辑。'),
+        if (template == VaultTemplate.bank) const VaultCaption('卡号仅填写数字，默认隐藏。'),
+        const VaultCaption('空字段不会保存。锁定后会丢弃未保存的编辑。'),
       ],
     );
   }

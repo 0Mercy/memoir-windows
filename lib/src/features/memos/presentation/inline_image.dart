@@ -159,10 +159,21 @@ Future<bool?> viewNoteImage(
       builder: (_) => _DesktopPreview(bytes, copy),
     );
   }
+  final reduceMotion = MediaQuery.disableAnimationsOf(context);
   return Navigator.of(context).push<bool>(
-    MaterialPageRoute(
+    PageRouteBuilder<bool>(
       fullscreenDialog: true,
-      builder: (context) => Scaffold(
+      transitionDuration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 160),
+      reverseTransitionDuration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 120),
+      transitionsBuilder: (_, animation, _, child) => FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
+        child: child,
+      ),
+      pageBuilder: (context, _, _) => Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
           backgroundColor: Colors.black,

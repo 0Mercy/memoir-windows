@@ -33,3 +33,22 @@ Name: "{autodesktop}\Memoir"; Filename: "{app}\secure_memo_app.exe"; WorkingDir:
 
 [Run]
 Filename: "{app}\secure_memo_app.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Memoir}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  LinkPath: String;
+  Shell, Shortcut: Variant;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  LinkPath := ExpandConstant('{userstartup}\Memoir Desktop.lnk');
+  if not FileExists(LinkPath) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(LinkPath);
+    if CompareText(Shortcut.TargetPath, ExpandConstant('{app}\secure_memo_app.exe')) = 0 then
+      DeleteFile(LinkPath);
+  except
+    Log('Unable to verify the Memoir startup shortcut, leaving it in place.');
+  end;
+end;

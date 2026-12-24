@@ -45,6 +45,7 @@ class MemoHomePage extends StatefulWidget {
     required this.onSettings,
     required this.onDelete,
     required this.onTrash,
+    this.onHistory,
     required this.onVault,
     required this.trashCount,
     required this.pending,
@@ -75,6 +76,7 @@ class MemoHomePage extends StatefulWidget {
   final VoidCallback onSettings;
   final ValueChanged<Memo> onDelete;
   final VoidCallback onTrash;
+  final VoidCallback? onHistory;
   final VoidCallback? onVault;
   final int trashCount;
   final int pending;
@@ -297,6 +299,12 @@ class MemoHomePageState extends State<MemoHomePage> {
       move: widget.move,
       edit: widget.editFolder,
       trashCount: widget.trashCount,
+      onHistory: widget.onHistory == null
+          ? null
+          : () {
+              _shell.currentState?.closeDrawer();
+              _afterSave(widget.onHistory!);
+            },
       onVault: widget.onVault == null
           ? null
           : () {

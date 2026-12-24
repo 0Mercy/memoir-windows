@@ -20,6 +20,9 @@ import 'package:secure_memo_app/src/features/memos/infrastructure/shared_prefere
 import 'package:secure_memo_app/src/features/vault/application/vault_service.dart';
 import 'package:secure_memo_app/src/features/vault/infrastructure/vault_storage.dart';
 import 'package:secure_memo_app/src/features/vault/infrastructure/vault_platform.dart';
+import 'src/features/clipboard/application/clipboard_history.dart';
+import 'src/features/clipboard/infrastructure/file_clip_store.dart';
+import 'src/features/sync/application/desktop_clipboard.dart';
 import 'src/app/notes_theme.dart';
 import 'src/app/startup_page.dart';
 import 'src/features/updates/application/desktop_updater.dart';
@@ -60,6 +63,16 @@ Future<MemoirApp> _createApp() async {
   );
 
   return MemoirApp(
+    clipboard: DesktopClipboard.supported
+        ? DesktopClipboard(
+            history: ClipboardHistory(
+              FileClipStore(
+                Directory.fromUri(dir.uri.resolve('clipboard-history/')),
+                const FlutterSecureKeyStore(),
+              ),
+            ),
+          )
+        : null,
     updater: Platform.isMacOS
         ? DesktopUpdater(GitHubReleases(UpdatePlatform.macOS))
         : Platform.isWindows && Abi.current() == Abi.windowsX64
@@ -120,6 +133,7 @@ class _MemoirBootstrapState extends State<MemoirBootstrap> {
 class MemoirApp extends StatelessWidget {
   const MemoirApp({
     super.key,
+    this.clipboard,
     this.updater,
     this.vault,
     required this.appConfig,
@@ -130,6 +144,7 @@ class MemoirApp extends StatelessWidget {
     required this.bootstrapService,
   });
 
+  final DesktopClipboard? clipboard;
   final DesktopUpdater? updater;
   final VaultService? vault;
   final AppConfig appConfig;
@@ -149,6 +164,7 @@ class MemoirApp extends StatelessWidget {
       theme: notesTheme(Brightness.light),
       darkTheme: notesTheme(Brightness.dark),
       home: AppShell(
+        clipboard: clipboard,
         updater: updater,
         vault: vault,
         initialConfig: appConfig,

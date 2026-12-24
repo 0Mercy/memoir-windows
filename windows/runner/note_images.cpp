@@ -24,14 +24,22 @@ constexpr CLSID kJpeg = {0x557cf401, 0x1a04, 0x11d3,
 constexpr CLSID kPng = {0x557cf406, 0x1a04, 0x11d3,
                         {0x9a, 0x73, 0, 0, 0xf8, 0x1e, 0xf3, 0x2e}};
 
-Bytes Encode(Gdiplus::Bitmap& image, const CLSID& format) {
+Bytes Encode(Gdiplus::Bitmap& image, const CLSID& format, ULONG limit) {
   IStream* stream = nullptr;
   if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return {};
   STATSTG info{};
   Bytes data;
-  if (image.Save(stream, &format) == Gdiplus::Ok &&
+  ULONG quality = 88;
+  Gdiplus::EncoderParameters options{};
+  options.Count = 1;
+  options.Parameter[0].Guid = Gdiplus::EncoderQuality;
+  options.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+  options.Parameter[0].NumberOfValues = 1;
+  options.Parameter[0].Value = &quality;
+  const bool jpeg = limit == kClipboardImageLimit && IsEqualGUID(format, kJpeg);
+  if (image.Save(stream, &format, jpeg ? &options : nullptr) == Gdiplus::Ok &&
       SUCCEEDED(stream->Stat(&info, STATFLAG_NONAME)) &&
-      info.cbSize.QuadPart <= kLimit &&
+      info.cbSize.QuadPart <= limit &&
       SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
     const ULONG size = info.cbSize.LowPart;
     data.resize(size);
@@ -43,45 +51,75 @@ Bytes Encode(Gdiplus::Bitmap& image, const CLSID& format) {
   return data;
 }
 
-Bytes Resize(Gdiplus::Bitmap* source) {
+Bytes Resize(Gdiplus::Bitmap* source, bool clipboard = false) {
   if (!source || source->GetLastStatus() != Gdiplus::Ok) return {};
   const UINT w = source->GetWidth(), h = source->GetHeight();
   if (!w || !h || static_cast<uint64_t>(w) * h > 64000000) return {};
-  for (int bound : {2048, 1536, 1024, 768}) {
+  const ULONG limit = clipboard ? kClipboardImageLimit : kLimit;
+  const int bounds[] = {clipboard ? 4096 : 2048, clipboard ? 2560 : 1536,
+                        clipboard ? 1600 : 1024, clipboard ? 1024 : 768};
+  int last_jpeg_side = 0;
+  for (int bound : bounds) {
     const double scale = std::min(1.0, static_cast<double>(bound) / std::max(w, h));
     const int width = std::max(1, static_cast<int>(w * scale));
     const int height = std::max(1, static_cast<int>(h * scale));
-    Gdiplus::Bitmap frame(width, height, PixelFormat24bppRGB);
+    if (clipboard && std::max(width, height) == last_jpeg_side) continue;
+    const bool alpha = clipboard && bound == bounds[0] &&
+                       (source->GetPixelFormat() & PixelFormatAlpha) != 0;
+    Gdiplus::Bitmap frame(width, height, alpha ? PixelFormat32bppARGB : PixelFormat24bppRGB);
     {
       Gdiplus::Graphics g(&frame);
-      g.Clear(Gdiplus::Color(255, 255, 255));
+      if (!alpha) g.Clear(Gdiplus::Color(255, 255, 255));
       g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
       if (g.DrawImage(source, 0, 0, width, height) != Gdiplus::Ok) return {};
     }
-    if (bound == 2048) {
-      auto png = Encode(frame, kPng);
+    if (bound == bounds[0]) {
+      auto png = Encode(frame, kPng, limit);
       if (!png.empty()) return png;
     }
-    auto jpeg = Encode(frame, kJpeg);
+    if (alpha) continue;
+    last_jpeg_side = std::max(width, height);
+    auto jpeg = Encode(frame, kJpeg, limit);
     if (!jpeg.empty()) return jpeg;
   }
   return {};
 }
 
+// Keep the stream alive until GDI+ releases the image.
+class StreamImage {
+ public:
+  explicit StreamImage(const Bytes& bytes) {
+    if (bytes.empty() || bytes.size() > 64 * 1024 * 1024 ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream_))) return;
+    const ULONG size = static_cast<ULONG>(bytes.size());
+    ULONG written = 0;
+    if (SUCCEEDED(stream_->Write(bytes.data(), size, &written)) && written == size &&
+        SUCCEEDED(stream_->Seek({}, STREAM_SEEK_SET, nullptr))) {
+      bitmap.reset(Gdiplus::Bitmap::FromStream(stream_));
+    }
+  }
+  ~StreamImage() {
+    bitmap.reset();
+    if (stream_) stream_->Release();
+  }
+  std::unique_ptr<Gdiplus::Bitmap> bitmap;
+ private:
+  IStream* stream_ = nullptr;
+};
+
+HBITMAP DecodeImage(const Bytes& bytes) {
+  StreamImage source(bytes);
+  HBITMAP bitmap = nullptr;
+  if (source.bitmap && source.bitmap->GetLastStatus() == Gdiplus::Ok &&
+      source.bitmap->GetWidth() <= 4096 && source.bitmap->GetHeight() <= 4096) {
+    source.bitmap->GetHBITMAP(Gdiplus::Color(255, 255, 255), &bitmap);
+  }
+  return bitmap;
+}
+
 bool CopyImage(HWND window, const Bytes& bytes) {
   if (bytes.empty() || bytes.size() > kLimit) return false;
-  IStream* stream = nullptr;
-  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
-  HBITMAP bitmap = nullptr;
-  const ULONG size = static_cast<ULONG>(bytes.size());
-  ULONG written = 0;
-  if (SUCCEEDED(stream->Write(bytes.data(), size, &written)) && written == size &&
-      SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
-    Gdiplus::Bitmap image(stream);
-    if (image.GetLastStatus() == Gdiplus::Ok)
-      image.GetHBITMAP(Gdiplus::Color(255, 255, 255), &bitmap);
-  }
-  stream->Release();
+  HBITMAP bitmap = DecodeImage(bytes);
   if (!bitmap) return false;
   bool copied = false;
   if (OpenClipboard(window)) {
@@ -122,6 +160,36 @@ Bytes Import(HWND window, bool paste, bool& cancelled) {
   return Resize(source.get());
 }
 }  // namespace
+
+// Called by the clipboard worker with an owned snapshot, never an OS handle
+// borrowed past CloseClipboard. Each worker balances its own GDI+ session.
+Bytes EncodeClipboardImage(HBITMAP snapshot, const Bytes& png) {
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  Bytes bytes;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
+    if (snapshot) {
+      std::unique_ptr<Gdiplus::Bitmap> image(Gdiplus::Bitmap::FromHBITMAP(snapshot, nullptr));
+      bytes = Resize(image.get(), true);
+    } else {
+      StreamImage image(png);
+      bytes = Resize(image.bitmap.get(), true);
+    }
+    Gdiplus::GdiplusShutdown(token);
+  }
+  if (snapshot) DeleteObject(snapshot);
+  return bytes;
+}
+
+HBITMAP DecodeClipboardImage(const Bytes& bytes) {
+  if (bytes.empty() || bytes.size() > kClipboardImageLimit) return nullptr;
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return nullptr;
+  HBITMAP bitmap = DecodeImage(bytes);
+  Gdiplus::GdiplusShutdown(token);
+  return bitmap;
+}
 
 void RegisterNoteImages(HWND window, flutter::BinaryMessenger* messenger) {
   flutter::MethodChannel<> channel(messenger, "memoir/images",

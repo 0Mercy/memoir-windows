@@ -58,6 +58,7 @@ class MemoSidebar extends StatelessWidget {
     required this.onTrash,
     required this.onSettings,
     required this.syncProblem,
+    this.onHistory,
     required this.onVault,
   });
   final Map<String, String> folders;
@@ -72,6 +73,7 @@ class MemoSidebar extends StatelessWidget {
   final VoidCallback onTrash;
   final VoidCallback onSettings;
   final bool syncProblem;
+  final VoidCallback? onHistory;
   final VoidCallback? onVault;
 
   Future<void> _edit(BuildContext context, [String? id]) async {
@@ -301,6 +303,8 @@ class MemoSidebar extends StatelessWidget {
                     padding: EdgeInsets.symmetric(vertical: 10, horizontal: 9),
                     child: Divider(),
                   ),
+                  if (onHistory != null)
+                    row(null, '剪贴板历史', CupertinoIcons.clock, action: onHistory),
                   if (onVault != null)
                     row(
                       null,

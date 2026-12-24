@@ -6,6 +6,8 @@
 #include <windows.h>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 class ClipboardBridge {
  public:
@@ -14,12 +16,17 @@ class ClipboardBridge {
   bool Handle(UINT message, WPARAM id, LPARAM param);
 
  private:
-  void Enable(bool enabled);
+  void Enable(int mode);
   bool Watch(bool active);
   void Read();
-  bool Paste(const std::string& text);
+  bool Paste(const flutter::EncodableValue& data, bool user_action);
+  void FinishImage();
+  std::thread encoder_;
+  std::vector<uint8_t> encoded_;
+  DWORD encoding_sequence_ = 0;
+  bool image_waiting_ = false;
   HWND window_ = nullptr;
-  bool enabled_ = false;
+  int mode_ = 0;
   bool watching_ = false;
   bool tray_ = false;
   unsigned int read_retries_ = 0;

@@ -1,10 +1,12 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/services.dart';
-import '../application/sync_engine.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../clipboard/presentation/desktop_options.dart';
 import '../../memos/application/memo_service.dart';
 import '../../memos/presentation/memo_home_page.dart' show memoTime;
+import '../application/desktop_clipboard.dart';
+import '../application/sync_engine.dart';
 
 class SyncSettingsPage extends StatefulWidget {
   const SyncSettingsPage({
@@ -38,7 +40,7 @@ class SyncSettingsPage extends StatefulWidget {
   final VoidCallback onLegacy;
   final Future<void> Function(String) onPair;
   final Future<String> Function() onIssue;
-  final ValueListenable<String>? clipboard;
+  final DesktopClipboard? clipboard;
   final ValueChanged<bool> onClipboard;
 
   @override
@@ -87,7 +89,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('仅供一人注册独立账号，7 天内有效。请私下发送，切勿发送你的设备配对码。'),
+                const Text('可供一人注册独立账号，7 天内有效。'),
                 const SizedBox(height: 14),
                 SelectableText(
                   code,
@@ -158,7 +160,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('请存入安全的密码管理器。密钥仅在这里显示一次，遗失后管理员无法找回。复制时请注意系统剪贴板共享。'),
+              const Text('密钥仅显示一次，遗失后无法找回。'),
               const SizedBox(height: 14),
               SelectableText(
                 key,
@@ -213,7 +215,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                 ),
                 const SizedBox(height: 16),
                 const Text(
-                  '5 分钟内有效，仅可使用一次。重新生成会使旧码失效。持有此码的人可以加入你的账号并读取备忘录，请勿分享给他人。关闭窗口不会撤销配对码。',
+                  '5 分钟内有效，仅可使用一次。重新生成会使旧码失效。配对后，新设备将同步此账号的备忘录。关闭窗口不会撤销配对码。',
                 ),
               ],
             ),
@@ -305,7 +307,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
         builder: (context) => CupertinoAlertDialog(
           title: const Text('开启跨设备剪贴板？'),
           content: const Text(
-            '复制的文字会自动发送到同一账号已开启此功能的在线电脑，收到的内容会替换本机剪贴板。除密码库和明确标记的内容外，不识别密码或验证码。关闭窗口后仍会运行。',
+            '同一账号下开启共享的在线电脑可互相复制粘贴文字和图片。收到的内容会替换本机剪贴板，关闭窗口后仍可共享。',
           ),
           actions: [
             CupertinoDialogAction(
@@ -654,7 +656,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                       ),
                     ]),
                     const SizedBox(height: 12),
-                    Text('密钥由自托管服务的管理员生成。请单独保存，勿发给他人。', style: caption),
+                    Text('密钥由自托管服务的管理员生成。', style: caption),
                   ],
                   const SizedBox(height: 20),
                   FilledButton(
@@ -704,7 +706,9 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                           ),
                           title: const Text('跨设备剪贴板'),
                           subtitle: Text(
-                            value.isEmpty ? '在 Mac 和 Windows 间直接复制粘贴文字' : value,
+                            value.isEmpty
+                                ? '在 Mac 和 Windows 间直接复制粘贴文字和图片'
+                                : '文字和图片 · $value',
                           ),
                           value: value.isNotEmpty,
                           onChanged: _toggle,
@@ -712,6 +716,10 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                       ),
                     ],
                   ]),
+                ],
+                if (widget.clipboard?.history case final history?) ...[
+                  const SizedBox(height: 18),
+                  group([HistoryTile(history), rule, const LoginTile()]),
                 ],
                 if (widget.updateTile case final tile?) ...[
                   const SizedBox(height: 18),
